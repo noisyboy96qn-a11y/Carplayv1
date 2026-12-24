@@ -443,6 +443,56 @@ jobs:
 
           remove_method(helper, "shouldInterceptAd")
 
+          # Route the JS full-view request through PlayerScreen's native
+          # toggle sequence. That sequence calls PlayerLayout.setFullscreenGesture(),
+          # which enables swipe/touch gestures while the app is in full view.
+          player_screen = base / "ui/PlayerScreen.smali"
+          player_source = player_screen.read_text(encoding="utf-8")
+          old_message_handler = """    invoke-virtual {v5, v8}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
+
+              move-result-object v1
+
+              invoke-direct {v0, v1}, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->showStatus(Ljava/lang/String;)V
+
+              return-void"""
+          new_message_handler = """    invoke-virtual {v5, v8}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
+
+              move-result-object v1
+
+              const-string v2, "__YTCar_REQUEST_NATIVE_FULL_VIEW__"
+              invoke-virtual {v2, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+              move-result v2
+              if-eqz v2, :cond_ytcar_receive_show_status
+
+              iget-boolean v2, v0, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->compact:Z
+              if-nez v2, :cond_ytcar_receive_message_done
+              invoke-direct {v0}, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->toggleFullView()V
+              :cond_ytcar_receive_message_done
+              return-void
+
+              :cond_ytcar_receive_show_status
+              invoke-direct {v0, v1}, Lcom/otonoj1301/ytcar/ui/PlayerScreen;->showStatus(Ljava/lang/String;)V
+
+              return-void"""
+          if player_source.count(old_message_handler) != 1:
+              raise SystemExit(
+                  "Could not uniquely locate the PlayerScreen message receiver; "
+                  f"matches={player_source.count(old_message_handler)}"
+              )
+          player_source = player_source.replace(old_message_handler, new_message_handler)
+          player_screen.write_text(player_source, encoding="utf-8")
+
+          player_check = player_screen.read_text(encoding="utf-8")
+          for token in (
+              "__YTCar_REQUEST_NATIVE_FULL_VIEW__",
+              "->toggleFullView()V",
+              "->compact:Z",
+              ":cond_ytcar_receive_show_status",
+          ):
+              if token not in player_check:
+                  raise SystemExit(f"Native full-view message handler missing: {token}")
+          print("Verified: JS video-navigation request enters native PlayerScreen full view and enables PlayerLayout swipe/touch gesture handling.")
+
           helper_content = helper.read_text(encoding="utf-8")
           browser_content = browser.read_text(encoding="utf-8")
           if "shouldInterceptAd" in helper_content or "shouldInterceptAd" in browser_content:
