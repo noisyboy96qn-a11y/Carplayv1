@@ -163,14 +163,14 @@ jobs:
           bridge = Path("decoded/assets/player-bridge.js")
           source = bridge.read_text(encoding="utf-8")
           lines = source.splitlines()
-          ad_state = [line for line in lines if re.search(r"\\badvertisement\\s*:", line)]
+          ad_state = [line for line in lines if re.search(r"\badvertisement\s*:", line)]
           if len(ad_state) != 1:
               raise SystemExit(f"Expected exactly one advertisement state field; found {len(ad_state)}")
-          source = "\\n".join(line for line in lines if line not in ad_state) + "\\n"
+          source = "\n".join(line for line in lines if line not in ad_state) + "\n"
 
           # 2) Restore only the two requested YouTube presentation changes and
           #    fullscreen-with-sound on an intentional tap of the video surface.
-          marker = "  report();\\n  schedulePoll();\\n})();"
+          marker = "  report();\n  schedulePoll();\n})();"
           if source.count(marker) != 1:
               raise SystemExit("Could not locate the player bridge initialization footer")
           enhancement = r"""
@@ -185,7 +185,7 @@ jobs:
                 style.textContent = [
                   'ytm-app-banner, .open-app-button, .open-app-promo, a[href*="applink"], a[href*="play.google.com/store/apps/details?id=com.google.android.youtube"] { display: none !important; }',
                   'ytm-comments-entry-point-header-renderer, ytm-comments-entry-point-teaser-renderer, ytm-comment-teaser-renderer, ytm-comment-section-renderer, ytm-item-section-renderer[section-identifier="comment-item-section"], ytm-engagement-panel[data-target-id="engagement-panel-comments-section"], .comments-entry-point-teaser, .comment-teaser, [class*="comment-teaser"], [class*="comments-entry-point"], #comments, ytd-comments { display: none !important; height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }'
-                ].join('\\n');
+                ].join('\n');
                 (document.head || document.documentElement).appendChild(style);
               }
 
@@ -195,7 +195,7 @@ jobs:
                   var el = nodes[i];
                   var label = ((el.textContent || '') + ' ' +
                     (el.getAttribute('aria-label') || '') + ' ' +
-                    (el.getAttribute('title') || '')).replace(/\\s+/g, ' ').trim().toLowerCase();
+                    (el.getAttribute('title') || '')).replace(/\s+/g, ' ').trim().toLowerCase();
                   if (label === 'mở ứng dụng' || label === 'open app' ||
                       label === 'mở youtube' || label === 'open youtube') {
                     el.style.setProperty('display', 'none', 'important');
@@ -260,7 +260,7 @@ jobs:
               }, true);
             })();
           """
-          source = source.replace(marker, enhancement.strip("\\n") + "\\n\\n" + marker)
+          source = source.replace(marker, enhancement.strip("\n") + "\n\n" + marker)
           bridge.write_text(source, encoding="utf-8")
 
           check = bridge.read_text(encoding="utf-8")
@@ -326,7 +326,7 @@ jobs:
                            if lines[i].strip() == ".end method"), None)
               if last is None:
                   raise SystemExit(f"Could not find end of {method_name} in {path}")
-              path.write_text("\\n".join(lines[:first] + lines[last + 1:]) + "\\n", encoding="utf-8")
+              path.write_text("\n".join(lines[:first] + lines[last + 1:]) + "\n", encoding="utf-8")
 
           remove_method(helper, "shouldInterceptAd")
           remove_method(browser, "shouldInterceptRequest")
