@@ -158,77 +158,94 @@ jobs:
           from pathlib import Path
 
           path = Path("decoded/assets/player-bridge.js")
-          source = path.read_text(encoding="utf-8")
+          lines = path.read_text(encoding="utf-8").splitlines()
+
           signature = "function handleYoutubeAds()"
-          start = source.find(signature)
-          if start < 0:
-              raise SystemExit("Expected YouTube ad automation handler was not found")
+          starts = [i for i, line in enumerate(lines) if signature in line]
+          if len(starts) != 1:
+              raise SystemExit(f"Expected exactly one ad automation handler; found {len(starts)}")
 
-          brace = source.find("{", start)
-          if brace < 0:
-              raise SystemExit("Handler body was not found")
-
+          # Determine the handler boundary using balanced braces.
+          start = starts[0]
           depth = 0
           quote = None
           escaped = False
           line_comment = False
           block_comment = False
           end = None
-          i = brace
 
-          while i < len(source):
-              ch = source[i]
-              nxt = source[i + 1] if i + 1 < len(source) else ""
-              if line_comment:
-                  if ch == "\n":
-                      line_comment = False
-              elif block_comment:
-                  if ch == "*" and nxt == "/":
-                      block_comment = False
-                      i += 1
-              elif quote:
-                  if escaped:
-                      escaped = False
-                  elif ch == "\\":
-                      escaped = True
-                  elif ch == quote:
-                      quote = None
-              elif ch in ("'", '"', "`"):
-                  quote = ch
-              elif ch == "/" and nxt == "/":
-                  line_comment = True
-                  i += 1
-              elif ch == "/" and nxt == "*":
-                  block_comment = True
-                  i += 1
-              elif ch == "{":
-                  depth += 1
-              elif ch == "}":
-                  depth -= 1
-                  if depth == 0:
-                      end = i + 1
+          for i in range(start, len(lines)):
+              line = lines[i]
+              j = 0
+              while j < len(line):
+                  ch = line[j]
+                  nxt = line[j + 1] if j + 1 < len(line) else ""
+                  if line_comment:
                       break
-              i += 1
+                  if block_comment:
+                      if ch == "*" and nxt == "/":
+                          block_comment = False
+                          j += 2
+                          continue
+                  elif quote:
+                      if escaped:
+                          escaped = False
+                      elif ch == "\\":
+                          escaped = True
+                      elif ch == quote:
+                          quote = None
+                  elif ch in ("'", '"', "`"):
+                      quote = ch
+                  elif ch == "/" and nxt == "/":
+                      line_comment = True
+                      break
+                  elif ch == "/" and nxt == "*":
+                      block_comment = True
+                      j += 2
+                      continue
+                  elif ch == "{":
+                      depth += 1
+                  elif ch == "}":
+                      depth -= 1
+                      if depth == 0:
+                          end = (i, j + 1)
+                          break
+                  j += 1
+              if end:
+                  break
+              line_comment = False
 
           if end is None:
-              raise SystemExit("Could not determine handler boundary")
+              raise SystemExit("Could not determine ad automation handler boundary")
 
-          source = source[:start] + "function handleYoutubeAds() {}" + source[end:]
-          path.write_text(source, encoding="utf-8")
+          end_line, end_col = end
+          lines[start:end_line + 1] = ["    function handleYoutubeAds() {}"]
+
+          # The muted-state flag was private to the removed auto-skip handler.
+          # Remove only its obsolete declaration; keep advertisement metadata.
+          filtered = [line for line in lines if "var wasAdMuted = false;" not in line]
+          if len(filtered) == len(lines):
+              raise SystemExit("Expected obsolete auto-mute state declaration was not found")
+
+          result = "\n".join(filtered) + "\n"
+          path.write_text(result, encoding="utf-8")
 
           check = path.read_text(encoding="utf-8")
           if "function handleYoutubeAds() {}" not in check:
-              raise SystemExit("Automatic ad handler was not disabled")
+              raise SystemExit("Auto-skip handler was not disabled")
           for token in ("skipBtns[i].click()", "v.currentTime = v.duration - 0.1", "wasAdMuted"):
               if token in check:
-                  raise SystemExit(f"Automatic ad handling code remains: {token}")
-          if "ytm-ad-slot-renderer" not in check or "ytcar-mod-style" not in check:
-              raise SystemExit("Other YTCar YouTube customizations were unexpectedly removed")
+                  raise SystemExit(f"Auto-skip/auto-mute code remains: {token}")
+          for token in ("ytm-ad-slot-renderer", "ytcar-mod-style", "function handleAutoUnmute"):
+              if token not in check:
+                  raise SystemExit(f"Unrelated YTCar customization missing: {token}")
           if "window.YTCarPlayer" not in check or "function report()" not in check:
               raise SystemExit("Core playback bridge was unexpectedly removed")
+          if "advertisement: !!document.querySelector('.ad-showing')" not in check:
+              raise SystemExit("Advertisement status reporting was unexpectedly removed")
 
-          print("Verified: only automatic ad handling is disabled.")
-          print("Other YTCar page customizations, ad filtering, and playback bridge remain intact.")
+          print("Verified: automatic ad-skip and auto-mute handler disabled.")
+          print("Ad-block filtering, page styling, other YTCar customizations, and player bridge preserved.")
           PY
 
       - name: Keep only the four requested settings
