@@ -87,6 +87,66 @@ jobs:
           print(f"APP_CONTEXT_LINES={len(printed)}")
           PY
 
+      - name: Disable app-level ad request blocking
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          base = Path("decoded/smali/com/otonoj1301/ytcar")
+          helper = base / "mod/MediaButtonHelper.smali"
+          browser = base / "ui/PlayerScreen$BrowserClient.smali"
+
+          def replace_method(path, method_name, replacement):
+              source = path.read_text(encoding="utf-8")
+              pattern = re.compile(
+                  r"(?ms)^\\.method [^\\n]*\\b" + re.escape(method_name) +
+                  r"\\([^\\n]*?^\\.end method"
+              )
+              updated, count = pattern.subn(replacement, source, count=1)
+              if count != 1:
+                  raise SystemExit(f"Expected exactly one {method_name} method in {path}; found {count}")
+              path.write_text(updated, encoding="utf-8")
+
+          helper_stub = """.method public static shouldInterceptAd(Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;
+              .locals 1
+              const/4 v0, 0x0
+              return-object v0
+          .end method"""
+
+          browser_passthrough = """.method public shouldInterceptRequest(Landroid/webkit/WebView;Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;
+              .locals 1
+              invoke-super {p0, p1, p2}, Landroid/webkit/WebViewClient;->shouldInterceptRequest(Landroid/webkit/WebView;Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;
+              move-result-object v0
+              return-object v0
+          .end method"""
+
+          replace_method(helper, "shouldInterceptAd", helper_stub)
+          replace_method(browser, "shouldInterceptRequest", browser_passthrough)
+
+          helper_text = helper.read_text(encoding="utf-8")
+          browser_text = browser.read_text(encoding="utf-8")
+          ad_method = re.search(
+              r"(?ms)^\\.method public static shouldInterceptAd\\([^\\n]*?^\\.end method",
+              helper_text
+          )
+          if not ad_method or "return-object v0" not in ad_method.group(0):
+              raise SystemExit("Ad interception helper was not disabled")
+          if any(host in ad_method.group(0) for host in (
+              "doubleclick.net", "googlesyndication.com",
+              "googleadservices.com", "adservice.google."
+          )):
+              raise SystemExit("Ad-domain blocking rules remain inside helper")
+          if "shouldInterceptAd" in browser_text:
+              raise SystemExit("BrowserClient still calls the ad interception helper")
+          if "WebViewClient;->shouldInterceptRequest" not in browser_text:
+              raise SystemExit("BrowserClient no longer delegates normal requests to WebViewClient")
+
+          print("Verified: ad request filter disabled; WebView requests pass through normally.")
+          print("The advertisement metadata flag is retained for safe playback-position handling.")
+          PY
+
       - name: Keep only the four requested settings
         shell: bash
         run: |
