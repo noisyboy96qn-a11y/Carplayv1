@@ -92,22 +92,31 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
           base = Path("decoded/smali/com/otonoj1301/ytcar")
           helper = base / "mod/MediaButtonHelper.smali"
           browser = base / "ui/PlayerScreen$BrowserClient.smali"
 
           def replace_method(path, method_name, replacement):
-              source = path.read_text(encoding="utf-8")
-              pattern = re.compile(
-                  r"(?ms)^\\.method [^\\n]*\\b" + re.escape(method_name) +
-                  r"\\([^\\n]*\\n.*?^\\.end method"
+              lines = path.read_text(encoding="utf-8").splitlines()
+              matches = [
+                  i for i, line in enumerate(lines)
+                  if line.startswith(".method ") and f" {method_name}(" in line
+              ]
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected one {method_name} method in {path}; found {len(matches)}")
+              start = matches[0]
+              end = next(
+                  (i for i in range(start + 1, len(lines)) if lines[i].strip() == ".end method"),
+                  None,
               )
-              updated, count = pattern.subn(replacement, source, count=1)
-              if count != 1:
-                  raise SystemExit(f"Expected exactly one {method_name} method in {path}; found {count}")
-              path.write_text(updated, encoding="utf-8")
+              if end is None:
+                  raise SystemExit(f"Could not find end of {method_name} in {path}")
+              replacement_lines = replacement.strip("\n").splitlines()
+              path.write_text(
+                  "\n".join(lines[:start] + replacement_lines + lines[end + 1:]) + "\n",
+                  encoding="utf-8",
+              )
 
           helper_stub = """.method public static shouldInterceptAd(Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;
               .locals 1
@@ -125,26 +134,32 @@ jobs:
           replace_method(helper, "shouldInterceptAd", helper_stub)
           replace_method(browser, "shouldInterceptRequest", browser_passthrough)
 
-          helper_text = helper.read_text(encoding="utf-8")
-          browser_text = browser.read_text(encoding="utf-8")
-          ad_method = re.search(
-              r"(?ms)^\\.method public static shouldInterceptAd\\([^\\n]*\\n.*?^\\.end method",
-              helper_text
-          )
-          if not ad_method or "return-object v0" not in ad_method.group(0):
-              raise SystemExit("Ad interception helper was not disabled")
-          if any(host in ad_method.group(0) for host in (
+          def get_method(path, method_name):
+              lines = path.read_text(encoding="utf-8").splitlines()
+              start = next(
+                  i for i, line in enumerate(lines)
+                  if line.startswith(".method ") and f" {method_name}(" in line
+              )
+              end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == ".end method")
+              return "\n".join(lines[start:end + 1])
+
+          ad_method = get_method(helper, "shouldInterceptAd")
+          browser_method = get_method(browser, "shouldInterceptRequest")
+
+          if "const/4 v0, 0x0" not in ad_method or "return-object v0" not in ad_method:
+              raise SystemExit("Ad interception helper was not changed to return null")
+          if any(host in ad_method for host in (
               "doubleclick.net", "googlesyndication.com",
               "googleadservices.com", "adservice.google."
           )):
-              raise SystemExit("Ad-domain blocking rules remain inside helper")
-          if "shouldInterceptAd" in browser_text:
+              raise SystemExit("Ad-domain blocking rules remain in the helper")
+          if "shouldInterceptAd" in browser_method:
               raise SystemExit("BrowserClient still calls the ad interception helper")
-          if "WebViewClient;->shouldInterceptRequest" not in browser_text:
-              raise SystemExit("BrowserClient no longer delegates normal requests to WebViewClient")
+          if "WebViewClient;->shouldInterceptRequest" not in browser_method:
+              raise SystemExit("BrowserClient does not pass requests through to WebViewClient")
 
-          print("Verified: ad request filter disabled; WebView requests pass through normally.")
-          print("The advertisement metadata flag is retained for safe playback-position handling.")
+          print("Verified: app-level ad request blocking is disabled.")
+          print("All WebView requests pass through normally; advertisement playback metadata remains intact.")
           PY
 
       - name: Keep only the four requested settings
