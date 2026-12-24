@@ -275,7 +275,131 @@ jobs:
                 }
               }
 
+              // Keep only the current video's title in the watch-page content below
+              // the player. Use the actual title and the live video element instead of
+              // guessing YouTube's changing owner/action/comment custom-element names.
+              var lastTrimmedTitleNode = null;
+              var lastTrimmedTitleText = '';
+              var titleTrimmedNodes = [];
+
+              function normalizedTitleText(value) {
+                return (value || '').replace(/\\s+/g, ' ').replace(/\\s+-\\s+YouTube$/i, '').trim().toLowerCase();
+              }
+
+              function currentPageTitle() {
+                var meta = document.querySelector('meta[property="og:title"], meta[name="title"]');
+                var value = meta && meta.content || '';
+                if (!value && window.ytInitialPlayerResponse &&
+                    window.ytInitialPlayerResponse.videoDetails)
+                  value = window.ytInitialPlayerResponse.videoDetails.title || '';
+                if (!value) value = document.title || '';
+                return normalizedTitleText(value);
+              }
+
+              function restoreTitleTrim() {
+                titleTrimmedNodes.forEach(function (el) {
+                  if (!el || !el.getAttribute) return;
+                  var had = el.getAttribute('data-ytcar-title-trim-had-display') === '1';
+                  var oldValue = el.getAttribute('data-ytcar-title-trim-display') || '';
+                  var oldPriority = el.getAttribute('data-ytcar-title-trim-priority') || '';
+                  if (had) el.style.setProperty('display', oldValue, oldPriority);
+                  else el.style.removeProperty('display');
+                  el.removeAttribute('data-ytcar-title-trim-had-display');
+                  el.removeAttribute('data-ytcar-title-trim-display');
+                  el.removeAttribute('data-ytcar-title-trim-priority');
+                });
+                titleTrimmedNodes = [];
+              }
+
+              function hideTitleTrimBranch(el) {
+                if (!el || el.nodeType !== 1 ||
+                    el.getAttribute('data-ytcar-title-trim-had-display') === '1') return;
+                var oldValue = el.style.getPropertyValue('display');
+                var oldPriority = el.style.getPropertyPriority('display');
+                el.setAttribute('data-ytcar-title-trim-had-display', '1');
+                el.setAttribute('data-ytcar-title-trim-display', oldValue);
+                el.setAttribute('data-ytcar-title-trim-priority', oldPriority);
+                titleTrimmedNodes.push(el);
+                el.style.setProperty('display', 'none', 'important');
+              }
+
+              function trimTreeToVideoAndTitle(root, titleNode, currentVideo) {
+                if (!root || !titleNode) return;
+                Array.from(root.children || []).forEach(function (child) {
+                  var keepsTitle = child === titleNode || child.contains(titleNode);
+                  var keepsVideo = currentVideo && (child === currentVideo || child.contains(currentVideo));
+                  if (keepsTitle || keepsVideo) {
+                    trimTreeToVideoAndTitle(child, titleNode, currentVideo);
+                  } else {
+                    hideTitleTrimBranch(child);
+                  }
+                });
+              }
+
+              function trimBelowVideoKeepTitle() {
+                if (!youtube() || !isWatchPage()) return;
+                var currentVideo = video();
+                if (!currentVideo || !currentVideo.isConnected) return;
+                var expected = currentPageTitle();
+                var selectors = [
+                  'h1',
+                  'ytm-slim-video-metadata-title-renderer',
+                  'ytm-slim-video-metadata-title-and-button-renderer',
+                  '[class*="video-title" i]',
+                  '[id*="video-title" i]',
+                  '[class*="metadata-title" i]',
+                  '[id*="metadata-title" i]',
+                  'yt-formatted-string'
+                ].join(',');
+                var candidates = Array.from(document.querySelectorAll(selectors)).filter(function (el) {
+                  var value = normalizedTitleText(el.textContent || '');
+                  if (!value || value.length > 260) return false;
+                  return expected ? (value === expected || value.indexOf(expected) >= 0) : el.tagName === 'H1';
+                });
+
+                var best = null;
+                var bestScore = Infinity;
+                candidates.forEach(function (candidate) {
+                  if (!candidate.getClientRects || candidate.getClientRects().length === 0) return;
+                  var lca = candidate.parentElement;
+                  var titleDepth = 0;
+                  while (lca && !lca.contains(currentVideo)) {
+                    lca = lca.parentElement;
+                    titleDepth++;
+                  }
+                  if (!lca || lca === document.body || lca === document.documentElement) return;
+                  var videoDepth = 0;
+                  var cursor = currentVideo;
+                  while (cursor && cursor !== lca) {
+                    cursor = cursor.parentElement;
+                    videoDepth++;
+                  }
+                  if (cursor !== lca) return;
+                  var titleText = normalizedTitleText(candidate.textContent || '');
+                  var score = titleDepth + videoDepth +
+                    (candidate.tagName === 'H1' ? -4 : 0) +
+                    Math.max(0, titleText.length - expected.length) / 20;
+                  if (score < bestScore) {
+                    best = {node: candidate, root: lca, text: titleText};
+                    bestScore = score;
+                  }
+                });
+                if (!best) return;
+
+                if (best.node !== lastTrimmedTitleNode || best.text !== lastTrimmedTitleText) {
+                  restoreTitleTrim();
+                  lastTrimmedTitleNode = best.node;
+                  lastTrimmedTitleText = best.text;
+                }
+
+                // Preserve the native player branch and the title branch only.
+                // Siblings below the player (owner, actions, description, comments,
+                // metadata and other watch-page panels) are collapsed.
+                trimTreeToVideoAndTitle(best.root, best.node, currentVideo);
+              }
+
               hideAppPromoAndComments();
+              trimBelowVideoKeepTitle();
               var cleanupQueued = false;
               var cleanupObserver = new MutationObserver(function () {
                 if (cleanupQueued) return;
@@ -283,6 +407,7 @@ jobs:
                 window.setTimeout(function () {
                   cleanupQueued = false;
                   hideAppPromoAndComments();
+                  trimBelowVideoKeepTitle();
                 }, 100);
               });
               cleanupObserver.observe(document.documentElement, {
@@ -400,7 +525,8 @@ jobs:
               "ytm-app-banner",
               "ytm-slim-owner-renderer",
               "ytm-slim-video-action-bar-renderer",
-              ".slim-video-metadata-info",
+              "trimBelowVideoKeepTitle",
+              "trimTreeToVideoAndTitle",
               "ytm-comments-entry-point-header-renderer",
               "__YTCar_REQUEST_NATIVE_FULL_VIEW__",
               "'yt-navigate-finish'",
@@ -412,7 +538,7 @@ jobs:
                   raise SystemExit(f"Requested YouTube behavior missing: {required}")
           if "window.YTCarPlayer" not in check or "function report()" not in check:
               raise SystemExit("Core player bridge was unexpectedly changed")
-          print("Verified: app-promo-only banner hiding, below-video metadata/comments cleanup, and native full-view on new video navigation installed.")
+          print("Verified: app-promo-only banner hiding, dynamic below-player trimming that preserves the current title, and native full-view on new video navigation installed.")
 
           # 3) Remove the now-unused app ad interception helper and redundant
           #    BrowserClient override. Without an override, WebViewClient uses its
