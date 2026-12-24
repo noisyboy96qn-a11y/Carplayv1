@@ -16,13 +16,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Android build tools
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK Build Tools
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'build-tools;36.0.0'
+
+      - name: Install Apktool 3.0.3
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y apktool apksigner zipalign
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_3.0.3.jar \
+            --output apktool.jar
+          echo "dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423  apktool.jar" | sha256sum --check
+          java -jar apktool.jar --version
 
       - name: Decode APK
-        run: apktool d -f YoutubeCar-v17.apk -o decoded
+        run: java -jar apktool.jar d -f YoutubeCar-v17.apk -o decoded
 
       - name: Keep only the four requested settings
         shell: bash
@@ -40,56 +56,99 @@ jobs:
           def has_id(node, resource_id):
               return node.attrib.get(A + "id", "").endswith("/" + resource_id)
 
-          settings_panel = next(n for n in root.iter() if has_id(n, "phone_settings_panel"))
-          list(settings_panel)[0].set(A + "visibility", GONE)
+          settings_panel = next(
+              node for node in root.iter() if has_id(node, "phone_settings_panel")
+          )
 
-          scroll = next(n for n in settings_panel.iter() if has_id(n, "phone_settings_scroll"))
+          # Hide the app-information/feature introduction card, keep the settings panel.
+          panel_header = list(settings_panel)[0]
+          panel_header.set(A + "visibility", GONE)
+
+          scroll = next(
+              node for node in settings_panel.iter()
+              if has_id(node, "phone_settings_scroll")
+          )
           content = list(scroll)[0]
-          keep_ids = {"gesture_settings_open", "media_button_settings_open", "car_mic_settings_open"}
-          keep_text = {
+
+          keep_ids = {
+              "gesture_settings_open",
+              "media_button_settings_open",
+              "car_mic_settings_open",
+              "video_quality",
+          }
+          keep_titles = {
               "@string/gesture_settings_title",
               "@string/media_button_settings_title",
               "Micro khi trên xe",
               "@string/video_quality_title",
           }
 
+          # At this level each settings group is a title and a card.
+          # Hide every unrelated section without deleting IDs or code handlers.
           for child in list(content):
-              if child.tag.endswith("TextView") and child.attrib.get(A + "text") in keep_text:
-                  continue
-              if child.tag.endswith("LinearLayout") and any(
-                  has_id(n, item) for n in child.iter() for item in keep_ids
-              ):
-                  continue
-              if child.tag.endswith("LinearLayout") and any(
-                  has_id(n, "video_quality") for n in child.iter()
-              ):
-                  continue
+              if child.tag.endswith("TextView"):
+                  if child.attrib.get(A + "text") in keep_titles:
+                      continue
+              if child.tag.endswith("LinearLayout"):
+                  if any(has_id(item, key) for item in child.iter() for key in keep_ids):
+                      continue
               child.set(A + "visibility", GONE)
 
-          visible = set()
-          for n in content.iter():
-              for item in keep_ids | {"video_quality"}:
-                  if has_id(n, item) and n.attrib.get(A + "visibility") != GONE:
-                      visible.add(item)
-          expected = keep_ids | {"video_quality"}
-          if visible != expected:
-              raise SystemExit(f"Missing requested controls: {expected - visible}")
+          # Validate the four requested setting controls and visible parent cards.
+          present = {
+              key
+              for node in content.iter()
+              for key in keep_ids
+              if has_id(node, key)
+          }
+          if present != keep_ids:
+              raise SystemExit(f"Missing requested controls: {sorted(keep_ids - present)}")
+
+          for key in keep_ids:
+              node = next(n for n in content.iter() if has_id(n, key))
+              if node.attrib.get(A + "visibility") == GONE:
+                  raise SystemExit(f"Requested control was hidden: {key}")
+              current = node
+              while current is not content:
+                  parent = next((p for p in content.iter() if current in list(p)), None)
+                  if parent is None:
+                      raise SystemExit(f"Could not validate parent for {key}")
+                  if parent.attrib.get(A + "visibility") == GONE:
+                      raise SystemExit(f"Requested control has hidden parent: {key}")
+                  current = parent
 
           tree.write(path, encoding="utf-8", xml_declaration=True)
-          print("Verified: gesture, steering/media buttons, car microphone, video quality.")
+          print("Verified visible controls: gesture, media buttons, car microphone, video quality.")
           PY
 
-      - name: Build and sign APK
+      - name: Build, align, and sign APK
+        shell: bash
         run: |
           set -euo pipefail
-          apktool b decoded -o YTCar-settings-trim-unsigned.apk
-          zipalign -f 4 YTCar-settings-trim-unsigned.apk YTCar-settings-trim-aligned.apk
-          keytool -genkeypair -v -keystore debug-signing.jks -storepass android -keypass android \
-            -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" \
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+
+          java -jar apktool.jar b decoded -o YTCar-settings-trim-unsigned.apk
+
+          "$BT/zipalign" -f 4 \
+            YTCar-settings-trim-unsigned.apk \
+            YTCar-settings-trim-aligned.apk
+
+          keytool -genkeypair -v \
+            -keystore debug-signing.jks \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -dname "CN=Android Debug,O=Android,C=US" \
             -keyalg RSA -keysize 2048 -validity 10000
-          apksigner sign --ks debug-signing.jks --ks-pass pass:android --key-pass pass:android \
-            --out YTCar-settings-trim.apk YTCar-settings-trim-aligned.apk
-          apksigner verify --verbose YTCar-settings-trim.apk
+
+          "$BT/apksigner" sign \
+            --ks debug-signing.jks \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out YTCar-settings-trim.apk \
+            YTCar-settings-trim-aligned.apk
+
+          "$BT/apksigner" verify --verbose --print-certs YTCar-settings-trim.apk
 
       - name: Upload modified APK
         uses: actions/upload-artifact@v4
