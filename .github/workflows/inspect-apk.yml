@@ -199,7 +199,7 @@ jobs:
                 style.id = styleId;
                 style.textContent = [
                   'ytm-app-banner, ytm-app-banner-renderer, ytm-app-promo-renderer, ytm-open-in-app-button, ytm-open-in-app-button-renderer, ytm-mobile-web-app-renderer, .open-app-button, .open-app-promo, .open-in-app, [class*="app-banner"], [class*="app-promo"], [class*="open-app"], a[href*="applink"], a[href*="play.google.com/store/apps/details?id=com.google.android.youtube"] { display: none !important; visibility: hidden !important; max-height: 0 !important; min-height: 0 !important; }',
-                  'ytm-comments, ytm-comments-entry-point-renderer, ytm-comments-entry-point-header-renderer, ytm-comments-entry-point-teaser-renderer, ytm-comment-section-renderer, ytm-comment-thread-renderer, ytm-comment-thread-list-renderer, ytm-comment-renderer, ytm-comment-teaser-renderer, ytm-engagement-panel[data-target-id*="comments"], ytm-engagement-panel-section-list-renderer[target-id*="comments"], ytm-item-section-renderer[section-identifier*="comment"], [id*="comments" i], [class*="comment-teaser" i], [class*="comments-entry-point" i], #comments, ytd-comments { display: none !important; visibility: hidden !important; height: 0 !important; max-height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }'
+                  'ytm-slim-owner-renderer, ytm-slim-video-action-bar-renderer, .slim-video-metadata-info, .slim-video-metadata-actions, .slim-video-metadata-owner, .slim-video-metadata-subtitle, ytm-video-description-header-renderer, ytm-video-description-renderer, ytm-video-description-music-section-renderer, ytm-comments, ytm-comments-entry-point-renderer, ytm-comments-entry-point-header-renderer, ytm-comments-entry-point-teaser-renderer, ytm-comment-section-renderer, ytm-comment-thread-renderer, ytm-comment-thread-list-renderer, ytm-comment-renderer, ytm-comment-teaser-renderer, [section-identifier="comments-entry-point"] { display: none !important; visibility: hidden !important; height: 0 !important; max-height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }'
                 ].join('\n');
                 (document.head || document.documentElement).appendChild(style);
               }
@@ -221,17 +221,28 @@ jobs:
                   ).replace(/\s+/g, ' ').trim();
                   if (!appPromoPattern.test(label)) continue;
 
+                  // Only hide the banner itself or a clearly identified promo wrapper.
+                  // Never climb into broad page/player containers based on text length.
                   var target = el;
-                  for (var depth = 0; depth < 4 && target.parentElement; depth++) {
-                    var signature = (
-                      (target.tagName || '') + ' ' +
-                      (typeof target.className === 'string' ? target.className : '') + ' ' +
-                      (target.id || '')
-                    ).toLowerCase();
-                    if (/app-banner|app-promo|open-in-app|open-app|mobile-web-app/.test(signature)) break;
-                    var parentText = (target.parentElement.textContent || '').replace(/\s+/g, ' ').trim();
-                    if (parentText.length > 260) break;
-                    target = target.parentElement;
+                  var signature = (
+                    (el.tagName || '') + ' ' +
+                    (typeof el.className === 'string' ? el.className : '') + ' ' +
+                    (el.id || '')
+                  ).toLowerCase();
+                  if (!/app-banner|app-promo|open-in-app|open-app|mobile-web-app/.test(signature)) {
+                    var parent = el.parentElement;
+                    for (var depth = 0; depth < 2 && parent; depth++, parent = parent.parentElement) {
+                      var parentSignature = (
+                        (parent.tagName || '') + ' ' +
+                        (typeof parent.className === 'string' ? parent.className : '') + ' ' +
+                        (parent.id || '')
+                      ).toLowerCase();
+                      if (/app-banner|app-promo|open-in-app|open-app|mobile-web-app/.test(parentSignature)) {
+                        target = parent;
+                        break;
+                      }
+                      if (/^(ytm-player|ytm-watch|body|html)$/i.test(parent.tagName || '')) break;
+                    }
                   }
                   target.style.setProperty('display', 'none', 'important');
                   target.style.setProperty('visibility', 'hidden', 'important');
@@ -242,7 +253,7 @@ jobs:
                 // YouTube changes the comments wrapper between mobile layouts;
                 // inspect semantic identifiers, not arbitrary page text.
                 var commentNodes = document.querySelectorAll(
-                  'ytm-comments, ytm-comments-entry-point-renderer, ytm-comments-entry-point-header-renderer, ytm-comments-entry-point-teaser-renderer, ytm-comment-section-renderer, ytm-comment-thread-renderer, ytm-comment-thread-list-renderer, ytm-comment-renderer, ytm-engagement-panel, ytm-engagement-panel-section-list-renderer, ytm-item-section-renderer, [id*="comments" i], [class*="comments" i]'
+                  'ytm-comments, ytm-comments-entry-point-renderer, ytm-comments-entry-point-header-renderer, ytm-comments-entry-point-teaser-renderer, ytm-comment-section-renderer, ytm-comment-thread-renderer, ytm-comment-thread-list-renderer, ytm-comment-renderer, ytm-comment-teaser-renderer, [section-identifier="comments-entry-point"]'
                 );
                 for (var j = 0; j < commentNodes.length; j++) {
                   var node = commentNodes[j];
@@ -387,6 +398,9 @@ jobs:
                   raise SystemExit(f"Residual ad-related JavaScript remains: {forbidden}")
           for required in (
               "ytm-app-banner",
+              "ytm-slim-owner-renderer",
+              "ytm-slim-video-action-bar-renderer",
+              ".slim-video-metadata-info",
               "ytm-comments-entry-point-header-renderer",
               "__YTCar_REQUEST_NATIVE_FULL_VIEW__",
               "'yt-navigate-finish'",
@@ -398,7 +412,7 @@ jobs:
                   raise SystemExit(f"Requested YouTube behavior missing: {required}")
           if "window.YTCarPlayer" not in check or "function report()" not in check:
               raise SystemExit("Core player bridge was unexpectedly changed")
-          print("Verified: ad-state reporting removed; app-promo/comments hiding and native full-view on new video navigation installed.")
+          print("Verified: app-promo-only banner hiding, below-video metadata/comments cleanup, and native full-view on new video navigation installed.")
 
           # 3) Remove the now-unused app ad interception helper and redundant
           #    BrowserClient override. Without an override, WebViewClient uses its
