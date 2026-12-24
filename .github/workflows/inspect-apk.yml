@@ -31,7 +31,17 @@ jobs:
           sed -n '1,220p' decoded/AndroidManifest.xml
 
           echo "===== RESOURCE FILES RELATED TO SETTINGS ====="
-          find decoded/res -type f \\( -path '*/layout*/*' -o -path '*/menu*/*' -o -path '*/xml/*' -o -name 'strings.xml' \\) | sort | head -400
+          python3 - <<'PY'
+          from pathlib import Path
+          for path in sorted(Path("decoded/res").rglob("*")):
+              if path.is_file() and (
+                  "/layout" in path.as_posix()
+                  or "/menu" in path.as_posix()
+                  or "/xml" in path.as_posix()
+                  or path.name == "strings.xml"
+              ):
+                  print(path)
+          PY
 
           echo "===== MATCHES FOR SETTINGS LABELS ====="
           python3 - <<'PY'
@@ -67,7 +77,12 @@ jobs:
           PY
 
           echo "===== LAYOUT RESOURCE NAMES ====="
-          find decoded/res -type f -path '*/layout*/*' | sort | head -300
+          python3 - <<'PY'
+          from pathlib import Path
+          for path in sorted(Path("decoded/res").rglob("*")):
+              if path.is_file() and "/layout" in path.as_posix():
+                  print(path)
+          PY
 
       - name: Upload decoded resources for follow-up edits
         uses: actions/upload-artifact@v4
