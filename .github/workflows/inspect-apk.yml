@@ -199,7 +199,7 @@ jobs:
                 style.id = styleId;
                 style.textContent = [
                   'ytm-app-banner, ytm-app-banner-renderer, ytm-app-promo-renderer, ytm-open-in-app-button, ytm-open-in-app-button-renderer, ytm-mobile-web-app-renderer, .open-app-button, .open-app-promo, .open-in-app, [class*="app-banner"], [class*="app-promo"], [class*="open-app"], a[href*="applink"], a[href*="play.google.com/store/apps/details?id=com.google.android.youtube"] { display: none !important; visibility: hidden !important; max-height: 0 !important; min-height: 0 !important; }',
-                  'ytm-slim-owner-renderer, ytm-slim-video-action-bar-renderer, .slim-video-metadata-info, .slim-video-metadata-actions, .slim-video-metadata-owner, .slim-video-metadata-subtitle, ytm-video-description-header-renderer, ytm-video-description-renderer, ytm-video-description-music-section-renderer, ytm-comments, ytm-comments-entry-point-renderer, ytm-comments-entry-point-header-renderer, ytm-comments-entry-point-teaser-renderer, ytm-comment-section-renderer, ytm-comment-thread-renderer, ytm-comment-thread-list-renderer, ytm-comment-renderer, ytm-comment-teaser-renderer, [section-identifier="comments-entry-point"] { display: none !important; visibility: hidden !important; height: 0 !important; max-height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }'
+                  'ytm-slim-owner-renderer, ytm-slim-video-action-bar-renderer, .slim-video-metadata-info, .slim-video-metadata-actions, .slim-video-metadata-owner, .slim-video-metadata-subtitle, ytm-video-description-header-renderer, ytm-video-description-renderer, ytm-video-description-music-section-renderer, ytm-comments, ytm-comments-entry-point-renderer, ytm-comments-entry-point-header-renderer, ytm-comments-entry-point-teaser-renderer, ytm-comment-section-renderer, ytm-comment-thread-renderer, ytm-comment-thread-list-renderer, ytm-comment-renderer, ytm-comment-teaser-renderer, [section-identifier="comments-entry-point"], ytd-watch-metadata #top-row, ytd-watch-metadata #bottom-row, ytd-watch-metadata #title #info, ytd-watch-metadata #title #info-container, ytd-video-primary-info-renderer #info, ytd-video-primary-info-renderer #info-text, ytd-video-primary-info-renderer #menu, ytd-video-secondary-info-renderer, ytd-comments, ytd-comments#comments, #comments, ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] { display: none !important; visibility: hidden !important; height: 0 !important; max-height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }'
                 ].join('\n');
                 (document.head || document.documentElement).appendChild(style);
               }
@@ -401,7 +401,6 @@ jobs:
               }
 
               hideAppPromoAndComments();
-              trimBelowVideoKeepTitle();
               var cleanupQueued = false;
               var cleanupObserver = new MutationObserver(function () {
                 if (cleanupQueued) return;
@@ -409,7 +408,6 @@ jobs:
                 window.setTimeout(function () {
                   cleanupQueued = false;
                   hideAppPromoAndComments();
-                  trimBelowVideoKeepTitle();
                 }, 100);
               });
               cleanupObserver.observe(document.documentElement, {
@@ -527,8 +525,10 @@ jobs:
               "ytm-app-banner",
               "ytm-slim-owner-renderer",
               "ytm-slim-video-action-bar-renderer",
-              "trimBelowVideoKeepTitle",
-              "trimTreeToVideoAndTitle",
+              "ytd-watch-metadata #top-row",
+              "ytd-watch-metadata #bottom-row",
+              "ytd-video-secondary-info-renderer",
+              "ytd-comments#comments",
               "ytm-comments-entry-point-header-renderer",
               "__YTCar_REQUEST_NATIVE_FULL_VIEW__",
               "'yt-navigate-finish'",
@@ -540,7 +540,7 @@ jobs:
                   raise SystemExit(f"Requested YouTube behavior missing: {required}")
           if "window.YTCarPlayer" not in check or "function report()" not in check:
               raise SystemExit("Core player bridge was unexpectedly changed")
-          print("Verified: app-promo-only banner hiding, dynamic below-player trimming that preserves the current title, and native full-view on new video navigation installed.")
+          print("Verified: app-promo-only banner hiding, explicit YTM/YTD metadata/action/comment hiding with title retained, and native full-view on new video navigation installed.")
 
           # 3) Remove the now-unused app ad interception helper and redundant
           #    BrowserClient override. Without an override, WebViewClient uses its
