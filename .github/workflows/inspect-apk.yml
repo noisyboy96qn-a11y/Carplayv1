@@ -162,6 +162,19 @@ jobs:
           # 1) Remove ad-state reporting from the JavaScript bridge.
           bridge = Path("decoded/assets/player-bridge.js")
           source = bridge.read_text(encoding="utf-8")
+
+          # Remove the legacy injected page script as a whole, then add back
+          # only the requested presentation and tap-to-sound fullscreen behavior.
+          start_marker = "  // --- YTCar Mod:"
+          start = source.find(start_marker)
+          if start < 0:
+              raise SystemExit("Legacy YTCar page-customization block was not found")
+          end_marker = "  })();"
+          end = source.find(end_marker, start)
+          if end < 0:
+              raise SystemExit("End of legacy YTCar page-customization block was not found")
+          end += len(end_marker)
+          source = source[:start] + source[end:]
           lines = source.splitlines()
           ad_state = [line for line in lines if re.search(r"\badvertisement\s*:", line)]
           if len(ad_state) != 1:
@@ -304,15 +317,6 @@ jobs:
           if not helper.exists() or not browser.exists():
               raise SystemExit("Expected app smali files were not found")
 
-          # Do not delete a helper while any call site still references it.
-          call_refs = []
-          for path in app_files:
-              for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-                  if "->shouldInterceptAd(" in line:
-                      call_refs.append(f"{path}:{number}")
-          if call_refs:
-              raise SystemExit("Ad interception helper still has call sites: " + ", ".join(call_refs[:20]))
-
           def remove_method(path, method_name):
               lines = path.read_text(encoding="utf-8").splitlines()
               starts = [
@@ -328,8 +332,19 @@ jobs:
                   raise SystemExit(f"Could not find end of {method_name} in {path}")
               path.write_text("\n".join(lines[:first] + lines[last + 1:]) + "\n", encoding="utf-8")
 
-          remove_method(helper, "shouldInterceptAd")
+          # Remove the request override first: its original body was the only
+          # expected caller of the ad helper in the baseline APK.
           remove_method(browser, "shouldInterceptRequest")
+
+          call_refs = []
+          for path in app_files:
+              for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                  if "->shouldInterceptAd(" in line:
+                      call_refs.append(f"{path}:{number}")
+          if call_refs:
+              raise SystemExit("Ad interception helper still has call sites: " + ", ".join(call_refs[:20]))
+
+          remove_method(helper, "shouldInterceptAd")
 
           helper_content = helper.read_text(encoding="utf-8")
           browser_content = browser.read_text(encoding="utf-8")
