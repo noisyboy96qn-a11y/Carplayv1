@@ -1,4 +1,4 @@
-name: Inspect APK settings UI
+name: Build YTCar with simplified settings
 
 on:
   push:
@@ -10,89 +10,91 @@ permissions:
   contents: read
 
 jobs:
-  inspect:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install apktool
+      - name: Install Android build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y apktool
+          sudo apt-get install -y apktool apksigner zipalign
 
-      - name: Decode APK and locate settings resources
+      - name: Decode APK
+        run: apktool d -f YoutubeCar-v17.apk -o decoded
+
+      - name: Keep only the four requested settings
         shell: bash
         run: |
-          set -euo pipefail
-          apktool d -f YoutubeCar-v17.apk -o decoded
-
-          echo "===== APK MANIFEST (first 220 lines) ====="
-          sed -n '1,220p' decoded/AndroidManifest.xml
-
-          echo "===== RESOURCE FILES RELATED TO SETTINGS ====="
           python3 - <<'PY'
+          import xml.etree.ElementTree as ET
           from pathlib import Path
-          for path in sorted(Path("decoded/res").rglob("*")):
-              if path.is_file() and (
-                  "/layout" in path.as_posix()
-                  or "/menu" in path.as_posix()
-                  or "/xml" in path.as_posix()
-                  or path.name == "strings.xml"
-              ):
-                  print(path)
-          PY
 
-          echo "===== MATCHES FOR SETTINGS LABELS ====="
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
+          path = Path("decoded/res/layout/phone_home.xml")
+          tree = ET.parse(path)
+          root = tree.getroot()
+          A = "{http://schemas.android.com/apk/res/android}"
+          GONE = "gone"
 
-          patterns = re.compile(
-              r"vuốt|chạm|vô lăng|tai nghe|micro|video|waze|cài đặt|quyền ứng dụng|"
-              r"swipe|steering|headset|microphone|video quality|settings",
-              re.IGNORECASE,
-          )
-          roots = [Path("decoded/res"), Path("decoded/smali")]
-          count = 0
-          for root in roots:
-              if not root.exists():
+          def has_id(node, resource_id):
+              return node.attrib.get(A + "id", "").endswith("/" + resource_id)
+
+          settings_panel = next(n for n in root.iter() if has_id(n, "phone_settings_panel"))
+          list(settings_panel)[0].set(A + "visibility", GONE)
+
+          scroll = next(n for n in settings_panel.iter() if has_id(n, "phone_settings_scroll"))
+          content = list(scroll)[0]
+          keep_ids = {"gesture_settings_open", "media_button_settings_open", "car_mic_settings_open"}
+          keep_text = {
+              "@string/gesture_settings_title",
+              "@string/media_button_settings_title",
+              "Micro khi trên xe",
+              "@string/video_quality_title",
+          }
+
+          for child in list(content):
+              if child.tag.endswith("TextView") and child.attrib.get(A + "text") in keep_text:
                   continue
-              for path in root.rglob("*"):
-                  if not path.is_file() or path.suffix not in {".xml", ".smali", ".json", ".txt"}:
-                      continue
-                  try:
-                      lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-                  except OSError:
-                      continue
-                  matched = [(i, line.strip()) for i, line in enumerate(lines, 1) if patterns.search(line)]
-                  if matched:
-                      print(f"--- {path} ---")
-                      for line_no, line in matched[:40]:
-                          print(f"{line_no}: {line[:500]}")
-                          count += 1
-                          if count >= 450:
-                              raise SystemExit
-          print(f"Total matching lines printed: {count}")
+              if child.tag.endswith("LinearLayout") and any(
+                  has_id(n, item) for n in child.iter() for item in keep_ids
+              ):
+                  continue
+              if child.tag.endswith("LinearLayout") and any(
+                  has_id(n, "video_quality") for n in child.iter()
+              ):
+                  continue
+              child.set(A + "visibility", GONE)
+
+          visible = set()
+          for n in content.iter():
+              for item in keep_ids | {"video_quality"}:
+                  if has_id(n, item) and n.attrib.get(A + "visibility") != GONE:
+                      visible.add(item)
+          expected = keep_ids | {"video_quality"}
+          if visible != expected:
+              raise SystemExit(f"Missing requested controls: {expected - visible}")
+
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+          print("Verified: gesture, steering/media buttons, car microphone, video quality.")
           PY
 
-          echo "===== LAYOUT RESOURCE NAMES ====="
-          python3 - <<'PY'
-          from pathlib import Path
-          for path in sorted(Path("decoded/res").rglob("*")):
-              if path.is_file() and "/layout" in path.as_posix():
-                  print(path)
-          PY
+      - name: Build and sign APK
+        run: |
+          set -euo pipefail
+          apktool b decoded -o YTCar-settings-trim-unsigned.apk
+          zipalign -f 4 YTCar-settings-trim-unsigned.apk YTCar-settings-trim-aligned.apk
+          keytool -genkeypair -v -keystore debug-signing.jks -storepass android -keypass android \
+            -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" \
+            -keyalg RSA -keysize 2048 -validity 10000
+          apksigner sign --ks debug-signing.jks --ks-pass pass:android --key-pass pass:android \
+            --out YTCar-settings-trim.apk YTCar-settings-trim-aligned.apk
+          apksigner verify --verbose YTCar-settings-trim.apk
 
-      - name: Upload decoded resources for follow-up edits
+      - name: Upload modified APK
         uses: actions/upload-artifact@v4
         with:
-          name: decoded-apk-resources
-          path: |
-            decoded/AndroidManifest.xml
-            decoded/res/
-            decoded/smali/
-            decoded/smali_classes*/
-            decoded/apktool.yml
-          if-no-files-found: warn
-          retention-days: 3
+          name: YTCar-settings-trim
+          path: YTCar-settings-trim.apk
+          if-no-files-found: error
+          retention-days: 14
