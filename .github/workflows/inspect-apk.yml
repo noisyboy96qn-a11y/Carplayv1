@@ -40,6 +40,51 @@ jobs:
       - name: Decode APK
         run: java -jar apktool.jar d -f YoutubeCar-v17.apk -o decoded
 
+      - name: Locate ad-blocking and ad-skipping code
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          roots = [Path("decoded/smali"), Path("decoded/smali_classes2"), Path("decoded/smali_classes3")]
+          patterns = re.compile(
+              r"ad.?block|block.?ad|skip.?ad|ad.?skip|advert|sponsor.?block|"
+              r"skip.?sponsor|ad.?break|ad.?segment|pre.?roll|mid.?roll|"
+              r"youtube\.com/ads|doubleclick|pagead|googleads|"
+              r"adsbygoogle|skip.?button|skip.?intro",
+              re.IGNORECASE,
+          )
+          total = 0
+          for root in roots:
+              app_root = root / "com" / "otonoj1301" / "ytcar"
+              if not app_root.exists():
+                  continue
+              for path in sorted(app_root.rglob("*.smali")):
+                  try:
+                      lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                  except OSError:
+                      continue
+                  found = [(i, line.strip()) for i, line in enumerate(lines, 1) if patterns.search(line)]
+                  if found:
+                      print(f"--- {path} ---")
+                      for line_no, line in found[:20]:
+                          print(f"{line_no}: {line[:280]}")
+                          total += 1
+                          if total >= 300:
+                              break
+                  if total >= 300:
+                      break
+              if total >= 300:
+                  break
+
+          print(f"APP_PACKAGE_MATCHES={total}")
+          if total == 0:
+              print("No obvious ad-block/ad-skip keywords found in the app package; inspect WebView/player interceptors.")
+          PY
+          echo "===== AD-RELATED RESOURCE STRINGS ====="
+          grep -RniE "ad.?block|block.?ad|skip.?ad|ad.?skip|advert|sponsor.?block|skip.?sponsor|ad.?break|pre.?roll|mid.?roll|youtube.com/ads|doubleclick|pagead|googleads|adsbygoogle" decoded/res/values decoded/res/layout || true
+
       - name: Keep only the four requested settings
         shell: bash
         run: |
