@@ -151,6 +151,52 @@ jobs:
               print(f"{i+1}: {lines[i]}")
           PY
 
+      - name: Restore standard YouTube page behavior
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("decoded/assets/player-bridge.js")
+          source = path.read_text(encoding="utf-8")
+
+          start_marker = "  // --- YTCar Mod:"
+          start = source.find(start_marker)
+          if start < 0:
+              raise SystemExit("Injected page-customization block was not found")
+
+          end_marker = "  })();"
+          end = source.find(end_marker, start)
+          if end < 0:
+              raise SystemExit("End of injected page-customization block was not found")
+          end += len(end_marker)
+
+          # Keep the native player bridge above and the polling/report loop below.
+          updated = source[:start] + source[end:]
+          path.write_text(updated, encoding="utf-8")
+
+          check = path.read_text(encoding="utf-8")
+          if start_marker in check:
+              raise SystemExit("Page-customization block remains")
+          for fragment in (
+              "ytm-ad-slot-renderer",
+              ".ytp-ad-skip-button",
+              "handleYoutubeAds",
+              "handleAutoUnmute",
+              "handleDisableCaptions",
+              "ytcar-mod-style",
+          ):
+              if fragment in check:
+                  raise SystemExit(f"Non-native page behavior remains: {fragment}")
+          if "window.YTCarPlayer" not in check or "function report()" not in check:
+              raise SystemExit("Core player bridge was unexpectedly removed")
+          if "report();" not in check or "schedulePoll();" not in check:
+              raise SystemExit("Core player state reporting was unexpectedly removed")
+
+          print("Verified: injected page customizations removed.")
+          print("Core YTCar playback bridge, media controls, and state polling are retained.")
+          PY
+
       - name: Disable app-level ad request blocking
         shell: bash
         run: |
