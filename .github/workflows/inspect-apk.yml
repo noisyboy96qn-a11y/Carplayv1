@@ -447,7 +447,7 @@ jobs:
           # Route the JS full-view request through PlayerScreen's native
           # toggle sequence. That sequence calls PlayerLayout.setFullscreenGesture(),
           # which enables swipe/touch gestures while the app is in full view.
-          player_screen = base / "ui/PlayerScreen.smali"
+          player_screen = Path("decoded/smali/com/otonoj1301/ytcar/ui/PlayerScreen.smali")
           player_source = player_screen.read_text(encoding="utf-8")
           old_message_handler = """    invoke-virtual {v5, v8}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
 
