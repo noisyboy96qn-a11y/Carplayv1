@@ -388,7 +388,7 @@ jobs:
           for required in (
               "ytm-app-banner",
               "ytm-comments-entry-point-header-renderer",
-              "native full-view on new video navigation",
+              "__YTCar_REQUEST_NATIVE_FULL_VIEW__",
               "'yt-navigate-finish'",
               "__YTCar_REQUEST_NATIVE_FULL_VIEW__",
               "unmute(v, 1)",
