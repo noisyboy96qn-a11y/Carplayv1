@@ -187,7 +187,8 @@ jobs:
           if source.count(marker) != 1:
               raise SystemExit("Could not locate the player bridge initialization footer")
           enhancement = r"""
-            // YTCar: minimal YouTube UI cleanup and tap-to-sound fullscreen.
+            // YTCar: requested YouTube UI cleanup and automatic sound/full-view
+            // when a new watch video is loaded or YouTube advances to another one.
             (function installRequestedYoutubeTweaks() {
               if (!youtube()) return;
 
@@ -227,53 +228,98 @@ jobs:
                 }, 80);
               }).observe(document.documentElement, {childList: true, subtree: true});
 
-              function videoForTap(target) {
-                if (!target || !target.closest) return null;
-                if (target.closest('button, a, input, textarea, [role="button"], [role="slider"], ' +
-                    '.ytp-chrome-controls, .ytp-progress-bar-container, .ytp-settings-menu, ' +
-                    '.ytp-popup, .ytp-volume-panel, .ytp-contextmenu')) return null;
-                var direct = target.closest('video');
-                if (direct) return direct;
-                var player = target.closest('.html5-video-player, ytm-player, ytm-player-container, #movie_player, #player');
-                if (!player) return null;
-                var videos = player.querySelectorAll('video');
-                return videos.length === 1 ? videos[0] : null;
+              // Use YTCar's existing full-view mode. This works on video transitions
+              // without relying on requestFullscreen()'s short-lived user gesture.
+              var lastAppliedToken = '';
+              var activationTimer = null;
+              var watchedVideos = new WeakSet();
+
+              function isWatchPage() {
+                var path = location.pathname || '';
+                return path === '/watch' || path === '/shorts' || path.indexOf('/shorts/') === 0;
               }
 
-              document.addEventListener('click', function (event) {
-                if (background || !hostVisible) return;
-                var v = videoForTap(event.target);
-                if (!v) return;
+              function currentWatchId() {
+                try {
+                  var url = new URL(location.href);
+                  var id = url.searchParams.get('v') || '';
+                  if (!id && url.pathname.indexOf('/shorts/') === 0)
+                    id = url.pathname.slice(8).split('/')[0];
+                  return id;
+                } catch (ignored) {
+                  return location.pathname || '';
+                }
+              }
+
+              function activateLoadedVideo() {
+                activationTimer = null;
+                if (background || !hostVisible || !youtube() || !isWatchPage()) return false;
+
+                var v = video();
+                if (!v || v.readyState < 1 || !(v.currentSrc || v.src)) return false;
+
+                var token = currentWatchId() + '|' + (v.currentSrc || v.src);
+                if (!token || token === lastAppliedToken) return true;
+                lastAppliedToken = token;
 
                 selectedVideo = preferredVideo = activeVideo = v;
-                // A direct user tap is the gesture that enables sound and fullscreen.
-                try {
-                  v.muted = false;
-                  v.defaultMuted = false;
-                  if (!Number.isFinite(v.volume) || v.volume <= 0) v.volume = 1;
-                  var player = document.getElementById('movie_player') ||
-                    (v.closest && v.closest('.html5-video-player'));
-                  if (player && typeof player.unMute === 'function') player.unMute();
-                  if (player && typeof player.setVolume === 'function' &&
-                      typeof player.getVolume === 'function' && player.getVolume() <= 0) {
-                    player.setVolume(Math.round(v.volume * 100));
-                  }
-                } catch (ignored) {}
+                unmute(v, 1);
+                setFullView(true);
+                report();
+                return true;
+              }
 
-                if (document.fullscreenElement || document.webkitFullscreenElement) return;
-                var request = v.requestFullscreen || v.webkitRequestFullscreen;
-                try {
-                  if (request) {
-                    var result = request.call(v);
-                    if (result && result.catch) result.catch(function () {});
-                  } else if (window.YTCarPlayer && window.YTCarPlayer.fullscreen) {
-                    window.YTCarPlayer.fullscreen();
-                  }
-                } catch (ignored) {}
-              }, true);
+              function queueVideoActivation() {
+                if (activationTimer !== null) window.clearTimeout(activationTimer);
+                var attempts = 0;
+                function attempt() {
+                  if (activateLoadedVideo()) return;
+                  attempts++;
+                  if (attempts < 30)
+                    activationTimer = window.setTimeout(attempt, 150);
+                  else
+                    activationTimer = null;
+                }
+                activationTimer = window.setTimeout(attempt, 120);
+              }
+
+              function watchVideo(v) {
+                if (!v || watchedVideos.has(v)) return;
+                watchedVideos.add(v);
+                ['loadstart', 'emptied', 'loadedmetadata', 'canplay', 'playing']
+                  .forEach(function (name) {
+                    v.addEventListener(name, queueVideoActivation, true);
+                  });
+              }
+
+              document.querySelectorAll('video').forEach(watchVideo);
+              new MutationObserver(function (records) {
+                records.forEach(function (record) {
+                  record.addedNodes.forEach(function (node) {
+                    if (!node || node.nodeType !== 1) return;
+                    if (node.tagName === 'VIDEO') watchVideo(node);
+                    if (node.querySelectorAll) node.querySelectorAll('video').forEach(watchVideo);
+                  });
+                });
+              }).observe(document.documentElement, {childList: true, subtree: true});
+
+              // Covers opening a video from recommendations/search and autoplay-next
+              // where YouTube may keep and reuse the same <video> element.
+              [
+                'yt-navigate-finish',
+                'yt-page-data-updated',
+                'yt-player-updated',
+                'yt-autonav-prompt'
+              ].forEach(function (name) {
+                document.addEventListener(name, queueVideoActivation, true);
+              });
+              window.addEventListener('popstate', queueVideoActivation, true);
+              window.addEventListener('hashchange', queueVideoActivation, true);
+
+              // A direct /watch or /shorts URL is included; home/feed pages are not.
+              queueVideoActivation();
             })();
-          """
-          source = source.replace(marker, enhancement.strip("\n") + "\n\n" + marker)
+          """          source = source.replace(marker, enhancement.strip("\n") + "\n\n" + marker)
           bridge.write_text(source, encoding="utf-8")
 
           check = bridge.read_text(encoding="utf-8")
@@ -291,16 +337,17 @@ jobs:
           for required in (
               "ytm-app-banner",
               "ytm-comments-entry-point-header-renderer",
-              "tap-to-sound fullscreen",
-              "requestFullscreen",
-              "v.muted = false",
+              "automatic sound/full-view",
+              "'yt-navigate-finish'",
+              "setFullView(true)",
+              "unmute(v, 1)",
               "window.YTCarPlayer",
           ):
               if required not in check:
                   raise SystemExit(f"Requested YouTube behavior missing: {required}")
           if "window.YTCarPlayer" not in check or "function report()" not in check:
               raise SystemExit("Core player bridge was unexpectedly changed")
-          print("Verified: ad-state reporting removed; selected YouTube UI tweaks and tap-to-sound fullscreen installed.")
+          print("Verified: ad-state reporting removed; selected YouTube UI tweaks and fullscreen-with-sound on new video navigation installed.")
 
           # 3) Remove the now-unused app ad interception helper and redundant
           #    BrowserClient override. Without an override, WebViewClient uses its
