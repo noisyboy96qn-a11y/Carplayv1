@@ -151,159 +151,80 @@ jobs:
               print(f"{i+1}: {lines[i]}")
           PY
 
-      - name: Disable only automatic ad-skip automation
+      - name: Restore standard YouTube page behavior
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
 
           path = Path("decoded/assets/player-bridge.js")
-          lines = path.read_text(encoding="utf-8").splitlines()
+          source = path.read_text(encoding="utf-8")
 
-          signature = "function handleYoutubeAds()"
-          starts = [i for i, line in enumerate(lines) if signature in line]
-          if len(starts) != 1:
-              raise SystemExit(f"Expected exactly one ad automation handler; found {len(starts)}")
+          start_marker = "  // --- YTCar Mod:"
+          start = source.find(start_marker)
+          if start < 0:
+              raise SystemExit("Injected page-customization block was not found")
 
-          # Determine the handler boundary using balanced braces.
-          start = starts[0]
-          depth = 0
-          quote = None
-          escaped = False
-          line_comment = False
-          block_comment = False
-          end = None
+          end_marker = "  })();"
+          end = source.find(end_marker, start)
+          if end < 0:
+              raise SystemExit("End of injected page-customization block was not found")
+          end += len(end_marker)
 
-          for i in range(start, len(lines)):
-              line = lines[i]
-              j = 0
-              while j < len(line):
-                  ch = line[j]
-                  nxt = line[j + 1] if j + 1 < len(line) else ""
-                  if line_comment:
-                      break
-                  if block_comment:
-                      if ch == "*" and nxt == "/":
-                          block_comment = False
-                          j += 2
-                          continue
-                  elif quote:
-                      if escaped:
-                          escaped = False
-                      elif ch == "\\":
-                          escaped = True
-                      elif ch == quote:
-                          quote = None
-                  elif ch in ("'", '"', "`"):
-                      quote = ch
-                  elif ch == "/" and nxt == "/":
-                      line_comment = True
-                      break
-                  elif ch == "/" and nxt == "*":
-                      block_comment = True
-                      j += 2
-                      continue
-                  elif ch == "{":
-                      depth += 1
-                  elif ch == "}":
-                      depth -= 1
-                      if depth == 0:
-                          end = (i, j + 1)
-                          break
-                  j += 1
-              if end:
-                  break
-              line_comment = False
-
-          if end is None:
-              raise SystemExit("Could not determine ad automation handler boundary")
-
-          end_line, end_col = end
-          lines[start:end_line + 1] = ["    function handleYoutubeAds() {}"]
-
-          # The muted-state flag was private to the removed auto-skip handler.
-          # Remove only its obsolete declaration; keep advertisement metadata.
-          filtered = [line for line in lines if "var wasAdMuted = false;" not in line]
-          if len(filtered) == len(lines):
-              raise SystemExit("Expected obsolete auto-mute state declaration was not found")
-
-          result = "\n".join(filtered) + "\n"
-          path.write_text(result, encoding="utf-8")
+          # Keep the native player bridge above and the polling/report loop below.
+          updated = source[:start] + source[end:]
+          path.write_text(updated, encoding="utf-8")
 
           check = path.read_text(encoding="utf-8")
-          if "function handleYoutubeAds() {}" not in check:
-              raise SystemExit("Auto-skip handler was not disabled")
-          for token in ("skipBtns[i].click()", "v.currentTime = v.duration - 0.1"):
-              if token in check:
-                  raise SystemExit(f"Auto-skip/auto-mute code remains: {token}")
-          for token in ("ytm-ad-slot-renderer", "ytcar-mod-style", "function handleAutoUnmute"):
-              if token not in check:
-                  raise SystemExit(f"Unrelated YTCar customization missing: {token}")
+          if start_marker in check:
+              raise SystemExit("Page-customization block remains")
+          for fragment in (
+              "ytm-ad-slot-renderer",
+              ".ytp-ad-skip-button",
+              "handleYoutubeAds",
+              "handleAutoUnmute",
+              "handleDisableCaptions",
+              "ytcar-mod-style",
+          ):
+              if fragment in check:
+                  raise SystemExit(f"Non-native page behavior remains: {fragment}")
           if "window.YTCarPlayer" not in check or "function report()" not in check:
-              raise SystemExit("Core playback bridge was unexpectedly removed")
-          if "advertisement: !!document.querySelector('.ad-showing')" not in check:
-              raise SystemExit("Advertisement status reporting was unexpectedly removed")
+              raise SystemExit("Core player bridge was unexpectedly removed")
+          if "report();" not in check or "schedulePoll();" not in check:
+              raise SystemExit("Core player state reporting was unexpectedly removed")
 
-          print("Verified: automatic ad-skip and auto-mute handler disabled.")
-          print("Ad-block filtering, page styling, other YTCar customizations, and player bridge preserved.")
+          print("Verified: injected page customizations removed.")
+          print("Core YTCar playback bridge, media controls, and state polling are retained.")
           PY
 
-      - name: Disable ad blocking and ad hiding while retaining YouTube UI
+      - name: Disable app-level ad request blocking
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
 
-          assets = Path("decoded/assets/player-bridge.js")
-          source = assets.read_text(encoding="utf-8")
-
-          # Remove only the CSS rule that hides sponsored/ad containers.
-          ad_rule_fragment = "ytm-promoted-sparkles-web-renderer, ytm-ad-slot-renderer, ytd-ad-slot-renderer, ytm-banner-promo-renderer, .ytp-ad-overlay-container, .ytp-ad-message-container"
-          matches = [line for line in source.splitlines() if ad_rule_fragment in line]
-          if len(matches) != 1:
-              raise SystemExit(f"Expected one ad-hiding CSS rule; found {len(matches)}")
-          source = "\n".join(
-              line for line in source.splitlines()
-              if ad_rule_fragment not in line
-          ) + "\n"
-
-          # Keep the other YouTube UI customizations intact.
-          for ui_rule in (
-              "ytm-app-banner",
-              "ytm-comments-entry-point",
-              ".ytp-caption-window-container",
-              "ytm-slim-owner-renderer",
-              "ytm-slim-video-information-renderer",
-          ):
-              if ui_rule not in source:
-                  raise SystemExit(f"Expected YouTube UI customization missing: {ui_rule}")
-
-          if ad_rule_fragment in source:
-              raise SystemExit("Ad-hiding CSS selector remains")
-          assets.write_text(source, encoding="utf-8")
-
-          # Disable the app's request-level ad filter and pass requests normally.
           base = Path("decoded/smali/com/otonoj1301/ytcar")
           helper = base / "mod/MediaButtonHelper.smali"
           browser = base / "ui/PlayerScreen$BrowserClient.smali"
 
           def replace_method(path, method_name, replacement):
               lines = path.read_text(encoding="utf-8").splitlines()
-              starts = [
+              matches = [
                   i for i, line in enumerate(lines)
                   if line.startswith(".method ") and f" {method_name}(" in line
               ]
-              if len(starts) != 1:
-                  raise SystemExit(f"Expected one {method_name} method in {path}; found {len(starts)}")
-              start = starts[0]
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected one {method_name} method in {path}; found {len(matches)}")
+              start = matches[0]
               end = next(
                   (i for i in range(start + 1, len(lines)) if lines[i].strip() == ".end method"),
                   None,
               )
               if end is None:
-                  raise SystemExit(f"End of {method_name} was not found in {path}")
+                  raise SystemExit(f"Could not find end of {method_name} in {path}")
+              replacement_lines = replacement.strip("\n").splitlines()
               path.write_text(
-                  "\n".join(lines[:start] + replacement.strip("\n").splitlines() + lines[end + 1:]) + "\n",
+                  "\n".join(lines[:start] + replacement_lines + lines[end + 1:]) + "\n",
                   encoding="utf-8",
               )
 
@@ -323,7 +244,7 @@ jobs:
           replace_method(helper, "shouldInterceptAd", helper_stub)
           replace_method(browser, "shouldInterceptRequest", browser_passthrough)
 
-          def method_body(path, method_name):
+          def get_method(path, method_name):
               lines = path.read_text(encoding="utf-8").splitlines()
               start = next(
                   i for i, line in enumerate(lines)
@@ -332,28 +253,23 @@ jobs:
               end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == ".end method")
               return "\n".join(lines[start:end + 1])
 
-          helper_body = method_body(helper, "shouldInterceptAd")
-          browser_body = method_body(browser, "shouldInterceptRequest")
-          js = assets.read_text(encoding="utf-8")
+          ad_method = get_method(helper, "shouldInterceptAd")
+          browser_method = get_method(browser, "shouldInterceptRequest")
 
-          if "const/4 v0, 0x0" not in helper_body or "return-object v0" not in helper_body:
-              raise SystemExit("App-level ad request filter is not disabled")
-          if "doubleclick.net" in helper_body or "googleadservices.com" in helper_body:
-              raise SystemExit("Ad-domain filtering remains in shouldInterceptAd")
-          if "shouldInterceptAd" in browser_body:
-              raise SystemExit("BrowserClient still calls the ad filter")
-          if "WebViewClient;->shouldInterceptRequest" not in browser_body:
-              raise SystemExit("BrowserClient does not delegate requests normally")
+          if "const/4 v0, 0x0" not in ad_method or "return-object v0" not in ad_method:
+              raise SystemExit("Ad interception helper was not changed to return null")
+          if any(host in ad_method for host in (
+              "doubleclick.net", "googlesyndication.com",
+              "googleadservices.com", "adservice.google."
+          )):
+              raise SystemExit("Ad-domain blocking rules remain in the helper")
+          if "shouldInterceptAd" in browser_method:
+              raise SystemExit("BrowserClient still calls the ad interception helper")
+          if "WebViewClient;->shouldInterceptRequest" not in browser_method:
+              raise SystemExit("BrowserClient does not pass requests through to WebViewClient")
 
-          # The separate automatic Skip Ad handler must remain disabled.
-          if "function handleYoutubeAds() {}" not in js:
-              raise SystemExit("Automatic Skip Ad handler is not disabled")
-          if "skipBtns[i].click()" in js or "v.currentTime = v.duration - 0.1" in js:
-              raise SystemExit("Automatic Skip Ad action remains")
-
-          print("Verified: URL ad blocking disabled; ad-hiding CSS removed.")
-          print("Automatic Skip Ad remains disabled.")
-          print("Other YouTube UI customizations and playback bridge preserved.")
+          print("Verified: app-level ad request blocking is disabled.")
+          print("All WebView requests pass through normally; advertisement playback metadata remains intact.")
           PY
 
       - name: Keep only the four requested settings
