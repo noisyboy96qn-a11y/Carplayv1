@@ -187,49 +187,103 @@ jobs:
           if source.count(marker) != 1:
               raise SystemExit("Could not locate the player bridge initialization footer")
           enhancement = r"""
-            // YTCar: requested YouTube UI cleanup and automatic sound/full-view
-            // when a new watch video is loaded or YouTube advances to another one.
+            // YTCar: hide YouTube app-promo/comments and request native YTCar full view
+            // when a new video is loaded or YouTube advances to another video.
             (function installRequestedYoutubeTweaks() {
               if (!youtube()) return;
 
               var styleId = 'ytcar-requested-youtube-ui';
-              if (!document.getElementById(styleId)) {
-                var style = document.createElement('style');
+              var style = document.getElementById(styleId);
+              if (!style) {
+                style = document.createElement('style');
                 style.id = styleId;
                 style.textContent = [
-                  'ytm-app-banner, .open-app-button, .open-app-promo, a[href*="applink"], a[href*="play.google.com/store/apps/details?id=com.google.android.youtube"] { display: none !important; }',
-                  'ytm-comments-entry-point-header-renderer, ytm-comments-entry-point-teaser-renderer, ytm-comment-teaser-renderer, ytm-comment-section-renderer, ytm-item-section-renderer[section-identifier="comment-item-section"], ytm-engagement-panel[data-target-id="engagement-panel-comments-section"], .comments-entry-point-teaser, .comment-teaser, [class*="comment-teaser"], [class*="comments-entry-point"], #comments, ytd-comments { display: none !important; height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }'
+                  'ytm-app-banner, ytm-app-banner-renderer, ytm-app-promo-renderer, ytm-open-in-app-button, ytm-open-in-app-button-renderer, ytm-mobile-web-app-renderer, .open-app-button, .open-app-promo, .open-in-app, [class*="app-banner"], [class*="app-promo"], [class*="open-app"], a[href*="applink"], a[href*="play.google.com/store/apps/details?id=com.google.android.youtube"] { display: none !important; visibility: hidden !important; max-height: 0 !important; min-height: 0 !important; }',
+                  'ytm-comments, ytm-comments-entry-point-renderer, ytm-comments-entry-point-header-renderer, ytm-comments-entry-point-teaser-renderer, ytm-comment-section-renderer, ytm-comment-thread-renderer, ytm-comment-thread-list-renderer, ytm-comment-renderer, ytm-comment-teaser-renderer, ytm-engagement-panel[data-target-id*="comments"], ytm-engagement-panel-section-list-renderer[target-id*="comments"], ytm-item-section-renderer[section-identifier*="comment"], [id*="comments" i], [class*="comment-teaser" i], [class*="comments-entry-point" i], #comments, ytd-comments { display: none !important; visibility: hidden !important; height: 0 !important; max-height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }'
                 ].join('\n');
                 (document.head || document.documentElement).appendChild(style);
               }
 
-              function hideOpenYoutubeActions() {
-                var nodes = document.querySelectorAll('button, a, [role="button"]');
-                for (var i = 0; i < nodes.length; i++) {
-                  var el = nodes[i];
-                  var label = ((el.textContent || '') + ' ' +
+              var appPromoPattern = /(mở|open).{0,36}(youtube|ứng dụng|app)|(youtube|ứng dụng).{0,36}(mở|open|app)|open in (the )?app|watch in (the )?app|get the youtube app|mở bằng ứng dụng/i;
+              var commentPattern = /comment|bình luận/i;
+
+              function hideAppPromoAndComments() {
+                var appNodes = document.querySelectorAll(
+                  'a, button, [role="button"], [aria-label], ytm-app-banner, ytm-app-banner-renderer, ytm-app-promo-renderer, ytm-open-in-app-button, ytm-open-in-app-button-renderer, [class*="app-banner"], [class*="app-promo"], [class*="open-app"]'
+                );
+                for (var i = 0; i < appNodes.length; i++) {
+                  var el = appNodes[i];
+                  var label = (
+                    (el.textContent || '') + ' ' +
                     (el.getAttribute('aria-label') || '') + ' ' +
-                    (el.getAttribute('title') || '')).replace(/\s+/g, ' ').trim().toLowerCase();
-                  if (label === 'mở ứng dụng' || label === 'open app' ||
-                      label === 'mở youtube' || label === 'open youtube') {
-                    el.style.setProperty('display', 'none', 'important');
+                    (el.getAttribute('title') || '') + ' ' +
+                    (el.getAttribute('href') || '')
+                  ).replace(/\s+/g, ' ').trim();
+                  if (!appPromoPattern.test(label)) continue;
+
+                  var target = el;
+                  for (var depth = 0; depth < 4 && target.parentElement; depth++) {
+                    var signature = (
+                      (target.tagName || '') + ' ' +
+                      (typeof target.className === 'string' ? target.className : '') + ' ' +
+                      (target.id || '')
+                    ).toLowerCase();
+                    if (/app-banner|app-promo|open-in-app|open-app|mobile-web-app/.test(signature)) break;
+                    var parentText = (target.parentElement.textContent || '').replace(/\s+/g, ' ').trim();
+                    if (parentText.length > 260) break;
+                    target = target.parentElement;
+                  }
+                  target.style.setProperty('display', 'none', 'important');
+                  target.style.setProperty('visibility', 'hidden', 'important');
+                  target.style.setProperty('max-height', '0', 'important');
+                  target.style.setProperty('pointer-events', 'none', 'important');
+                }
+
+                // YouTube changes the comments wrapper between mobile layouts;
+                // inspect semantic identifiers, not arbitrary page text.
+                var commentNodes = document.querySelectorAll(
+                  'ytm-comments, ytm-comments-entry-point-renderer, ytm-comments-entry-point-header-renderer, ytm-comments-entry-point-teaser-renderer, ytm-comment-section-renderer, ytm-comment-thread-renderer, ytm-comment-thread-list-renderer, ytm-comment-renderer, ytm-engagement-panel, ytm-engagement-panel-section-list-renderer, ytm-item-section-renderer, [id*="comments" i], [class*="comments" i]'
+                );
+                for (var j = 0; j < commentNodes.length; j++) {
+                  var node = commentNodes[j];
+                  var signature = (
+                    (node.tagName || '') + ' ' +
+                    (typeof node.className === 'string' ? node.className : '') + ' ' +
+                    (node.id || '') + ' ' +
+                    (node.getAttribute('section-identifier') || '') + ' ' +
+                    (node.getAttribute('data-target-id') || '') + ' ' +
+                    (node.getAttribute('target-id') || '') + ' ' +
+                    (node.getAttribute('aria-label') || '')
+                  ).toLowerCase();
+                  if (commentPattern.test(signature)) {
+                    node.style.setProperty('display', 'none', 'important');
+                    node.style.setProperty('visibility', 'hidden', 'important');
+                    node.style.setProperty('height', '0', 'important');
+                    node.style.setProperty('max-height', '0', 'important');
                   }
                 }
               }
 
-              hideOpenYoutubeActions();
-              var hideQueued = false;
-              new MutationObserver(function () {
-                if (hideQueued) return;
-                hideQueued = true;
+              hideAppPromoAndComments();
+              var cleanupQueued = false;
+              var cleanupObserver = new MutationObserver(function () {
+                if (cleanupQueued) return;
+                cleanupQueued = true;
                 window.setTimeout(function () {
-                  hideQueued = false;
-                  hideOpenYoutubeActions();
-                }, 80);
-              }).observe(document.documentElement, {childList: true, subtree: true});
+                  cleanupQueued = false;
+                  hideAppPromoAndComments();
+                }, 100);
+              });
+              cleanupObserver.observe(document.documentElement, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['aria-label', 'title', 'href', 'class', 'id', 'section-identifier', 'data-target-id']
+              });
 
-              // Use YTCar's existing full-view mode. This works on video transitions
-              // without relying on requestFullscreen()'s short-lived user gesture.
+              // Ask the Android host to enter its native full-view path.
+              // That path also enables PlayerLayout's fullscreen swipe/touch gesture
+              // interceptor; page-only CSS setFullView() is insufficient.
               var lastAppliedToken = '';
               var activationTimer = null;
               var watchedVideos = new WeakSet();
@@ -264,7 +318,7 @@ jobs:
 
                 selectedVideo = preferredVideo = activeVideo = v;
                 unmute(v, 1);
-                setFullView(true);
+                emit({kind: 'message', text: '__YTCar_REQUEST_NATIVE_FULL_VIEW__'});
                 report();
                 return true;
               }
@@ -303,8 +357,6 @@ jobs:
                 });
               }).observe(document.documentElement, {childList: true, subtree: true});
 
-              // Covers opening a video from recommendations/search and autoplay-next
-              // where YouTube may keep and reuse the same <video> element.
               [
                 'yt-navigate-finish',
                 'yt-page-data-updated',
@@ -315,12 +367,9 @@ jobs:
               });
               window.addEventListener('popstate', queueVideoActivation, true);
               window.addEventListener('hashchange', queueVideoActivation, true);
-
-              // A direct /watch or /shorts URL is included; home/feed pages are not.
               queueVideoActivation();
             })();
-          """
-          source = source.replace(marker, enhancement.strip("\n") + "\n\n" + marker)
+          """          source = source.replace(marker, enhancement.strip("\n") + "\n\n" + marker)
           bridge.write_text(source, encoding="utf-8")
 
           check = bridge.read_text(encoding="utf-8")
@@ -338,9 +387,9 @@ jobs:
           for required in (
               "ytm-app-banner",
               "ytm-comments-entry-point-header-renderer",
-              "automatic sound/full-view",
+              "native full-view on new video navigation",
               "'yt-navigate-finish'",
-              "setFullView(true)",
+              "__YTCar_REQUEST_NATIVE_FULL_VIEW__",
               "unmute(v, 1)",
               "window.YTCarPlayer",
           ):
@@ -348,7 +397,7 @@ jobs:
                   raise SystemExit(f"Requested YouTube behavior missing: {required}")
           if "window.YTCarPlayer" not in check or "function report()" not in check:
               raise SystemExit("Core player bridge was unexpectedly changed")
-          print("Verified: ad-state reporting removed; selected YouTube UI tweaks and fullscreen-with-sound on new video navigation installed.")
+          print("Verified: ad-state reporting removed; app-promo/comments hiding and native full-view on new video navigation installed.")
 
           # 3) Remove the now-unused app ad interception helper and redundant
           #    BrowserClient override. Without an override, WebViewClient uses its
