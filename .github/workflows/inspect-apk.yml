@@ -283,7 +283,7 @@ jobs:
               var titleTrimmedNodes = [];
 
               function normalizedTitleText(value) {
-                return (value || '').replace(/\\s+/g, ' ').replace(/\\s+-\\s+YouTube$/i, '').trim().toLowerCase();
+                return (value || '').replace(/\s+/g, ' ').replace(/\s+-\s+YouTube$/i, '').trim().toLowerCase();
               }
 
               function currentPageTitle() {
@@ -328,9 +328,11 @@ jobs:
                 Array.from(root.children || []).forEach(function (child) {
                   var keepsTitle = child === titleNode || child.contains(titleNode);
                   var keepsVideo = currentVideo && (child === currentVideo || child.contains(currentVideo));
-                  if (keepsTitle || keepsVideo) {
+                  if (keepsTitle) {
+                    // Recurse only through the title branch. Keep the whole native
+                    // player subtree untouched so playback controls stay available.
                     trimTreeToVideoAndTitle(child, titleNode, currentVideo);
-                  } else {
+                  } else if (!keepsVideo) {
                     hideTitleTrimBranch(child);
                   }
                 });
