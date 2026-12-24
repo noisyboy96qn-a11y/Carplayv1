@@ -83,7 +83,6 @@ jobs:
               "@string/video_quality_title",
           }
 
-          # At this level each settings group is a title and a card.
           # Hide every unrelated section without deleting IDs or code handlers.
           for child in list(content):
               if child.tag.endswith("TextView"):
@@ -94,7 +93,6 @@ jobs:
                       continue
               child.set(A + "visibility", GONE)
 
-          # Validate the four requested setting controls and visible parent cards.
           present = {
               key
               for node in content.iter()
@@ -119,6 +117,64 @@ jobs:
 
           tree.write(path, encoding="utf-8", xml_declaration=True)
           print("Verified visible controls: gesture, media buttons, car microphone, video quality.")
+          PY
+
+      - name: Expand bookmark grid and hide QR placeholder panel
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          path = Path("decoded/res/layout/player.xml")
+          tree = ET.parse(path)
+          root = tree.getroot()
+          A = "{http://schemas.android.com/apk/res/android}"
+
+          def has_id(node, resource_id):
+              return node.attrib.get(A + "id", "").endswith("/" + resource_id)
+
+          bookmark_list = next(
+              (node for node in root.iter() if has_id(node, "bookmark_list")),
+              None,
+          )
+          qr_panel = next(
+              (node for node in root.iter() if has_id(node, "bookmark_qr_panel")),
+              None,
+          )
+          if bookmark_list is None or qr_panel is None:
+              raise SystemExit("Bookmark grid or QR panel was not found in player.xml")
+
+          # Keep the QR views in the hierarchy because PlayerScreen still updates
+          # their images, but hide the whole panel so 'Chưa chọn ảnh' never appears.
+          qr_panel.set(A + "visibility", "gone")
+
+          # The GridView already has width=0dp and weight=1; with the QR pane gone,
+          # it expands into the full content area and auto_fit lays out more columns.
+          parent = next((p for p in root.iter() if qr_panel in list(p)), None)
+          if parent is None:
+              raise SystemExit("Could not locate the bookmark row container")
+
+          for sibling in list(parent):
+              if sibling is not bookmark_list and sibling is not qr_panel:
+                  sibling.set(A + "visibility", "gone")
+
+          if bookmark_list.attrib.get(A + "numColumns") != "auto_fit":
+              bookmark_list.set(A + "numColumns", "auto_fit")
+          if bookmark_list.attrib.get(A + "columnWidth") is None:
+              bookmark_list.set(A + "columnWidth", "132.0dip")
+
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+
+          # Verify the placeholder is hidden and the full-width weighted grid remains.
+          check_root = ET.parse(path).getroot()
+          check_grid = next(n for n in check_root.iter() if has_id(n, "bookmark_list"))
+          check_qr = next(n for n in check_root.iter() if has_id(n, "bookmark_qr_panel"))
+          if check_qr.attrib.get(A + "visibility") != "gone":
+              raise SystemExit("QR placeholder panel is still visible")
+          if check_grid.attrib.get(A + "layout_weight") != "1.0":
+              raise SystemExit("Bookmark grid no longer expands to available width")
+          print("Verified: QR placeholder hidden; bookmarks use full width with auto-fit columns.")
           PY
 
       - name: Build, align, and sign APK
