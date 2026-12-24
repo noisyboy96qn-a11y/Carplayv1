@@ -248,6 +248,114 @@ jobs:
           print("Ad-block filtering, page styling, other YTCar customizations, and player bridge preserved.")
           PY
 
+      - name: Disable ad blocking and ad hiding while retaining YouTube UI
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          assets = Path("decoded/assets/player-bridge.js")
+          source = assets.read_text(encoding="utf-8")
+
+          # Remove only the CSS rule that hides sponsored/ad containers.
+          ad_rule_fragment = "ytm-promoted-sparkles-web-renderer, ytm-ad-slot-renderer, ytd-ad-slot-renderer, ytm-banner-promo-renderer, .ytp-ad-overlay-container, .ytp-ad-message-container"
+          matches = [line for line in source.splitlines() if ad_rule_fragment in line]
+          if len(matches) != 1:
+              raise SystemExit(f"Expected one ad-hiding CSS rule; found {len(matches)}")
+          source = "\n".join(
+              line for line in source.splitlines()
+              if ad_rule_fragment not in line
+          ) + "\n"
+
+          # Keep the other YouTube UI customizations intact.
+          for ui_rule in (
+              "ytm-app-banner",
+              "ytm-comments-entry-point",
+              ".ytp-caption-window-container",
+              "ytm-slim-owner-renderer",
+              "ytm-slim-video-information-renderer",
+          ):
+              if ui_rule not in source:
+                  raise SystemExit(f"Expected YouTube UI customization missing: {ui_rule}")
+
+          if ad_rule_fragment in source:
+              raise SystemExit("Ad-hiding CSS selector remains")
+          assets.write_text(source, encoding="utf-8")
+
+          # Disable the app's request-level ad filter and pass requests normally.
+          base = Path("decoded/smali/com/otonoj1301/ytcar")
+          helper = base / "mod/MediaButtonHelper.smali"
+          browser = base / "ui/PlayerScreen$BrowserClient.smali"
+
+          def replace_method(path, method_name, replacement):
+              lines = path.read_text(encoding="utf-8").splitlines()
+              starts = [
+                  i for i, line in enumerate(lines)
+                  if line.startswith(".method ") and f" {method_name}(" in line
+              ]
+              if len(starts) != 1:
+                  raise SystemExit(f"Expected one {method_name} method in {path}; found {len(starts)}")
+              start = starts[0]
+              end = next(
+                  (i for i in range(start + 1, len(lines)) if lines[i].strip() == ".end method"),
+                  None,
+              )
+              if end is None:
+                  raise SystemExit(f"End of {method_name} was not found in {path}")
+              path.write_text(
+                  "\n".join(lines[:start] + replacement.strip("\n").splitlines() + lines[end + 1:]) + "\n",
+                  encoding="utf-8",
+              )
+
+          helper_stub = """.method public static shouldInterceptAd(Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;
+              .locals 1
+              const/4 v0, 0x0
+              return-object v0
+          .end method"""
+
+          browser_passthrough = """.method public shouldInterceptRequest(Landroid/webkit/WebView;Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;
+              .locals 1
+              invoke-super {p0, p1, p2}, Landroid/webkit/WebViewClient;->shouldInterceptRequest(Landroid/webkit/WebView;Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;
+              move-result-object v0
+              return-object v0
+          .end method"""
+
+          replace_method(helper, "shouldInterceptAd", helper_stub)
+          replace_method(browser, "shouldInterceptRequest", browser_passthrough)
+
+          def method_body(path, method_name):
+              lines = path.read_text(encoding="utf-8").splitlines()
+              start = next(
+                  i for i, line in enumerate(lines)
+                  if line.startswith(".method ") and f" {method_name}(" in line
+              )
+              end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == ".end method")
+              return "\n".join(lines[start:end + 1])
+
+          helper_body = method_body(helper, "shouldInterceptAd")
+          browser_body = method_body(browser, "shouldInterceptRequest")
+          js = assets.read_text(encoding="utf-8")
+
+          if "const/4 v0, 0x0" not in helper_body or "return-object v0" not in helper_body:
+              raise SystemExit("App-level ad request filter is not disabled")
+          if "doubleclick.net" in helper_body or "googleadservices.com" in helper_body:
+              raise SystemExit("Ad-domain filtering remains in shouldInterceptAd")
+          if "shouldInterceptAd" in browser_body:
+              raise SystemExit("BrowserClient still calls the ad filter")
+          if "WebViewClient;->shouldInterceptRequest" not in browser_body:
+              raise SystemExit("BrowserClient does not delegate requests normally")
+
+          # The separate automatic Skip Ad handler must remain disabled.
+          if "function handleYoutubeAds() {}" not in js:
+              raise SystemExit("Automatic Skip Ad handler is not disabled")
+          if "skipBtns[i].click()" in js or "v.currentTime = v.duration - 0.1" in js:
+              raise SystemExit("Automatic Skip Ad action remains")
+
+          print("Verified: URL ad blocking disabled; ad-hiding CSS removed.")
+          print("Automatic Skip Ad remains disabled.")
+          print("Other YouTube UI customizations and playback bridge preserved.")
+          PY
+
       - name: Keep only the four requested settings
         shell: bash
         run: |
