@@ -319,7 +319,8 @@ jobs:
               // A direct /watch or /shorts URL is included; home/feed pages are not.
               queueVideoActivation();
             })();
-          """          source = source.replace(marker, enhancement.strip("\n") + "\n\n" + marker)
+          """
+          source = source.replace(marker, enhancement.strip("\n") + "\n\n" + marker)
           bridge.write_text(source, encoding="utf-8")
 
           check = bridge.read_text(encoding="utf-8")
