@@ -151,125 +151,201 @@ jobs:
               print(f"{i+1}: {lines[i]}")
           PY
 
-      - name: Restore standard YouTube page behavior
+      - name: Remove remaining ad hooks and restore selected YouTube UI behavior
         shell: bash
         run: |
+          set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
-          path = Path("decoded/assets/player-bridge.js")
-          source = path.read_text(encoding="utf-8")
+          # 1) Remove ad-state reporting from the JavaScript bridge.
+          bridge = Path("decoded/assets/player-bridge.js")
+          source = bridge.read_text(encoding="utf-8")
+          lines = source.splitlines()
+          ad_state = [line for line in lines if re.search(r"\\badvertisement\\s*:", line)]
+          if len(ad_state) != 1:
+              raise SystemExit(f"Expected exactly one advertisement state field; found {len(ad_state)}")
+          source = "\\n".join(line for line in lines if line not in ad_state) + "\\n"
 
-          start_marker = "  // --- YTCar Mod:"
-          start = source.find(start_marker)
-          if start < 0:
-              raise SystemExit("Injected page-customization block was not found")
+          # 2) Restore only the two requested YouTube presentation changes and
+          #    fullscreen-with-sound on an intentional tap of the video surface.
+          marker = "  report();\\n  schedulePoll();\\n})();"
+          if source.count(marker) != 1:
+              raise SystemExit("Could not locate the player bridge initialization footer")
+          enhancement = r"""
+            // YTCar: minimal YouTube UI cleanup and tap-to-sound fullscreen.
+            (function installRequestedYoutubeTweaks() {
+              if (!youtube()) return;
 
-          end_marker = "  })();"
-          end = source.find(end_marker, start)
-          if end < 0:
-              raise SystemExit("End of injected page-customization block was not found")
-          end += len(end_marker)
+              var styleId = 'ytcar-requested-youtube-ui';
+              if (!document.getElementById(styleId)) {
+                var style = document.createElement('style');
+                style.id = styleId;
+                style.textContent = [
+                  'ytm-app-banner, .open-app-button, .open-app-promo, a[href*="applink"], a[href*="play.google.com/store/apps/details?id=com.google.android.youtube"] { display: none !important; }',
+                  'ytm-comments-entry-point-header-renderer, ytm-comments-entry-point-teaser-renderer, ytm-comment-teaser-renderer, ytm-comment-section-renderer, ytm-item-section-renderer[section-identifier="comment-item-section"], ytm-engagement-panel[data-target-id="engagement-panel-comments-section"], .comments-entry-point-teaser, .comment-teaser, [class*="comment-teaser"], [class*="comments-entry-point"], #comments, ytd-comments { display: none !important; height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }'
+                ].join('\\n');
+                (document.head || document.documentElement).appendChild(style);
+              }
 
-          # Keep the native player bridge above and the polling/report loop below.
-          updated = source[:start] + source[end:]
-          path.write_text(updated, encoding="utf-8")
+              function hideOpenYoutubeActions() {
+                var nodes = document.querySelectorAll('button, a, [role="button"]');
+                for (var i = 0; i < nodes.length; i++) {
+                  var el = nodes[i];
+                  var label = ((el.textContent || '') + ' ' +
+                    (el.getAttribute('aria-label') || '') + ' ' +
+                    (el.getAttribute('title') || '')).replace(/\\s+/g, ' ').trim().toLowerCase();
+                  if (label === 'mở ứng dụng' || label === 'open app' ||
+                      label === 'mở youtube' || label === 'open youtube') {
+                    el.style.setProperty('display', 'none', 'important');
+                  }
+                }
+              }
 
-          check = path.read_text(encoding="utf-8")
-          if start_marker in check:
-              raise SystemExit("Page-customization block remains")
-          for fragment in (
-              "ytm-ad-slot-renderer",
-              ".ytp-ad-skip-button",
+              hideOpenYoutubeActions();
+              var hideQueued = false;
+              new MutationObserver(function () {
+                if (hideQueued) return;
+                hideQueued = true;
+                window.setTimeout(function () {
+                  hideQueued = false;
+                  hideOpenYoutubeActions();
+                }, 80);
+              }).observe(document.documentElement, {childList: true, subtree: true});
+
+              function videoForTap(target) {
+                if (!target || !target.closest) return null;
+                if (target.closest('button, a, input, textarea, [role="button"], [role="slider"], ' +
+                    '.ytp-chrome-controls, .ytp-progress-bar-container, .ytp-settings-menu, ' +
+                    '.ytp-popup, .ytp-volume-panel, .ytp-contextmenu')) return null;
+                var direct = target.closest('video');
+                if (direct) return direct;
+                var player = target.closest('.html5-video-player, ytm-player, ytm-player-container, #movie_player, #player');
+                if (!player) return null;
+                var videos = player.querySelectorAll('video');
+                return videos.length === 1 ? videos[0] : null;
+              }
+
+              document.addEventListener('click', function (event) {
+                if (background || !hostVisible) return;
+                var v = videoForTap(event.target);
+                if (!v) return;
+
+                selectedVideo = preferredVideo = activeVideo = v;
+                // A direct user tap is the gesture that enables sound and fullscreen.
+                try {
+                  v.muted = false;
+                  v.defaultMuted = false;
+                  if (!Number.isFinite(v.volume) || v.volume <= 0) v.volume = 1;
+                  var player = document.getElementById('movie_player') ||
+                    (v.closest && v.closest('.html5-video-player'));
+                  if (player && typeof player.unMute === 'function') player.unMute();
+                  if (player && typeof player.setVolume === 'function' &&
+                      typeof player.getVolume === 'function' && player.getVolume() <= 0) {
+                    player.setVolume(Math.round(v.volume * 100));
+                  }
+                } catch (ignored) {}
+
+                if (document.fullscreenElement || document.webkitFullscreenElement) return;
+                var request = v.requestFullscreen || v.webkitRequestFullscreen;
+                try {
+                  if (request) {
+                    var result = request.call(v);
+                    if (result && result.catch) result.catch(function () {});
+                  } else if (window.YTCarPlayer && window.YTCarPlayer.fullscreen) {
+                    window.YTCarPlayer.fullscreen();
+                  }
+                } catch (ignored) {}
+              }, true);
+            })();
+          """
+          source = source.replace(marker, enhancement.strip("\\n") + "\\n\\n" + marker)
+          bridge.write_text(source, encoding="utf-8")
+
+          check = bridge.read_text(encoding="utf-8")
+          for forbidden in (
+              "advertisement:",
+              ".ad-showing",
               "handleYoutubeAds",
-              "handleAutoUnmute",
-              "handleDisableCaptions",
-              "ytcar-mod-style",
+              "doubleclick.net",
+              "googlesyndication.com",
+              "googleadservices.com",
+              "adservice.google",
           ):
-              if fragment in check:
-                  raise SystemExit(f"Non-native page behavior remains: {fragment}")
+              if forbidden in check:
+                  raise SystemExit(f"Residual ad-related JavaScript remains: {forbidden}")
+          for required in (
+              "ytm-app-banner",
+              "ytm-comments-entry-point-header-renderer",
+              "tap-to-sound fullscreen",
+              "requestFullscreen",
+              "v.muted = false",
+              "window.YTCarPlayer",
+          ):
+              if required not in check:
+                  raise SystemExit(f"Requested YouTube behavior missing: {required}")
           if "window.YTCarPlayer" not in check or "function report()" not in check:
-              raise SystemExit("Core player bridge was unexpectedly removed")
-          if "report();" not in check or "schedulePoll();" not in check:
-              raise SystemExit("Core player state reporting was unexpectedly removed")
+              raise SystemExit("Core player bridge was unexpectedly changed")
+          print("Verified: ad-state reporting removed; selected YouTube UI tweaks and tap-to-sound fullscreen installed.")
 
-          print("Verified: injected page customizations removed.")
-          print("Core YTCar playback bridge, media controls, and state polling are retained.")
-          PY
+          # 3) Remove the now-unused app ad interception helper and redundant
+          #    BrowserClient override. Without an override, WebViewClient uses its
+          #    normal default behavior and does not filter requests.
+          smali_roots = sorted(Path("decoded").glob("smali*"))
+          app_files = []
+          for root in smali_roots:
+              app_root = root / "com" / "otonoj1301" / "ytcar"
+              if app_root.exists():
+                  app_files.extend(app_root.rglob("*.smali"))
 
-      - name: Disable app-level ad request blocking
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
+          helper = Path("decoded/smali/com/otonoj1301/ytcar/mod/MediaButtonHelper.smali")
+          browser = Path("decoded/smali/com/otonoj1301/ytcar/ui/PlayerScreen$BrowserClient.smali")
+          if not helper.exists() or not browser.exists():
+              raise SystemExit("Expected app smali files were not found")
 
-          base = Path("decoded/smali/com/otonoj1301/ytcar")
-          helper = base / "mod/MediaButtonHelper.smali"
-          browser = base / "ui/PlayerScreen$BrowserClient.smali"
+          # Do not delete a helper while any call site still references it.
+          call_refs = []
+          for path in app_files:
+              for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                  if "->shouldInterceptAd(" in line:
+                      call_refs.append(f"{path}:{number}")
+          if call_refs:
+              raise SystemExit("Ad interception helper still has call sites: " + ", ".join(call_refs[:20]))
 
-          def replace_method(path, method_name, replacement):
+          def remove_method(path, method_name):
               lines = path.read_text(encoding="utf-8").splitlines()
-              matches = [
+              starts = [
                   i for i, line in enumerate(lines)
                   if line.startswith(".method ") and f" {method_name}(" in line
               ]
-              if len(matches) != 1:
-                  raise SystemExit(f"Expected one {method_name} method in {path}; found {len(matches)}")
-              start = matches[0]
-              end = next(
-                  (i for i in range(start + 1, len(lines)) if lines[i].strip() == ".end method"),
-                  None,
-              )
-              if end is None:
+              if len(starts) != 1:
+                  raise SystemExit(f"Expected one {method_name} declaration in {path}; found {len(starts)}")
+              first = starts[0]
+              last = next((i for i in range(first + 1, len(lines))
+                           if lines[i].strip() == ".end method"), None)
+              if last is None:
                   raise SystemExit(f"Could not find end of {method_name} in {path}")
-              replacement_lines = replacement.strip("\n").splitlines()
-              path.write_text(
-                  "\n".join(lines[:start] + replacement_lines + lines[end + 1:]) + "\n",
-                  encoding="utf-8",
-              )
+              path.write_text("\\n".join(lines[:first] + lines[last + 1:]) + "\\n", encoding="utf-8")
 
-          helper_stub = """.method public static shouldInterceptAd(Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;
-              .locals 1
-              const/4 v0, 0x0
-              return-object v0
-          .end method"""
+          remove_method(helper, "shouldInterceptAd")
+          remove_method(browser, "shouldInterceptRequest")
 
-          browser_passthrough = """.method public shouldInterceptRequest(Landroid/webkit/WebView;Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;
-              .locals 1
-              invoke-super {p0, p1, p2}, Landroid/webkit/WebViewClient;->shouldInterceptRequest(Landroid/webkit/WebView;Landroid/webkit/WebResourceRequest;)Landroid/webkit/WebResourceResponse;
-              move-result-object v0
-              return-object v0
-          .end method"""
+          helper_content = helper.read_text(encoding="utf-8")
+          browser_content = browser.read_text(encoding="utf-8")
+          if "shouldInterceptAd" in helper_content or "shouldInterceptAd" in browser_content:
+              raise SystemExit("Obsolete app ad-interception symbols remain")
+          if ".super Landroid/webkit/WebViewClient;" not in browser_content:
+              raise SystemExit("BrowserClient no longer inherits the standard WebViewClient")
+          for path in app_files:
+              content = path.read_text(encoding="utf-8", errors="replace")
+              if "->shouldInterceptAd(" in content:
+                  raise SystemExit(f"Ad interception call remains in {path}")
+              for domain in ("doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google"):
+                  if domain in content:
+                      raise SystemExit(f"Ad-domain filter remains in {path}: {domain}")
 
-          replace_method(helper, "shouldInterceptAd", helper_stub)
-          replace_method(browser, "shouldInterceptRequest", browser_passthrough)
-
-          def get_method(path, method_name):
-              lines = path.read_text(encoding="utf-8").splitlines()
-              start = next(
-                  i for i, line in enumerate(lines)
-                  if line.startswith(".method ") and f" {method_name}(" in line
-              )
-              end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == ".end method")
-              return "\n".join(lines[start:end + 1])
-
-          ad_method = get_method(helper, "shouldInterceptAd")
-          browser_method = get_method(browser, "shouldInterceptRequest")
-
-          if "const/4 v0, 0x0" not in ad_method or "return-object v0" not in ad_method:
-              raise SystemExit("Ad interception helper was not changed to return null")
-          if any(host in ad_method for host in (
-              "doubleclick.net", "googlesyndication.com",
-              "googleadservices.com", "adservice.google."
-          )):
-              raise SystemExit("Ad-domain blocking rules remain in the helper")
-          if "shouldInterceptAd" in browser_method:
-              raise SystemExit("BrowserClient still calls the ad interception helper")
-          if "WebViewClient;->shouldInterceptRequest" not in browser_method:
-              raise SystemExit("BrowserClient does not pass requests through to WebViewClient")
-
-          print("Verified: app-level ad request blocking is disabled.")
-          print("All WebView requests pass through normally; advertisement playback metadata remains intact.")
+          print("Verified: obsolete ad helper and request override removed; no app ad-filter call sites or ad-domain rules remain.")
           PY
 
       - name: Keep only the four requested settings
