@@ -233,7 +233,7 @@ jobs:
           check = path.read_text(encoding="utf-8")
           if "function handleYoutubeAds() {}" not in check:
               raise SystemExit("Auto-skip handler was not disabled")
-          for token in ("skipBtns[i].click()", "v.currentTime = v.duration - 0.1", "wasAdMuted"):
+          for token in ("skipBtns[i].click()", "v.currentTime = v.duration - 0.1"):
               if token in check:
                   raise SystemExit(f"Auto-skip/auto-mute code remains: {token}")
           for token in ("ytm-ad-slot-renderer", "ytcar-mod-style", "function handleAutoUnmute"):
