@@ -49,7 +49,7 @@ public final class NextDnsHttpProxy implements Closeable {
     private final Map<String, CacheEntry> dnsCache = new ConcurrentHashMap<>();
     private final Map<String, FutureTask<List<InetAddress>>> inFlightDns = new ConcurrentHashMap<>();
     private final ExecutorService clients = Executors.newCachedThreadPool();
-    private final ExecutorService dnsQueries = Executors.newFixedThreadPool(4);
+    private final ExecutorService dnsQueries = Executors.newFixedThreadPool(8);
 
     private ServerSocket serverSocket;
     private Thread acceptThread;
@@ -84,7 +84,7 @@ public final class NextDnsHttpProxy implements Closeable {
     private static final class DnsAnswer {
         final List<InetAddress> addresses = new ArrayList<>();
         final List<String> aliases = new ArrayList<>();
-        long ttl = 60;
+        long ttl = 3600;
     }
 
     private static final class NameResult {
