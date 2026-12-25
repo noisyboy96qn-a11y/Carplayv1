@@ -32,7 +32,6 @@ public final class DnsSettingsActivity extends Activity {
     private final Runnable applyEditedValue = this::applyCurrentValue;
     private EditText dnsInput;
     private TextView status;
-    private View exitButton;
 
     @Override
     protected void onCreate(Bundle state) {
