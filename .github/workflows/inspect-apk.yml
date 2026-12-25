@@ -25,7 +25,23 @@ jobs:
       - name: Set up Android SDK Build Tools
         uses: android-actions/setup-android@v4
         with:
-          packages: 'build-tools;36.0.0'
+          packages: 'build-tools;36.0.0 platforms;android-35'
+
+      - name: Download AndroidX WebKit for WebView proxy support
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .dns-deps
+          curl --fail --location --retry 3 \
+            https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/1.18.0/webkit-1.18.0.aar \
+            --output .dns-deps/webkit.aar
+          unzip -p .dns-deps/webkit.aar classes.jar > .dns-deps/webkit-classes.jar
+          curl --fail --location --retry 3 \
+            https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.11.0/annotation-jvm-1.11.0.jar \
+            --output .dns-deps/annotation-jvm.jar
+          test -s .dns-deps/webkit-classes.jar
+          test -s .dns-deps/annotation-jvm.jar
+          echo "Downloaded AndroidX WebKit 1.18.0 and AndroidX Annotation 1.11.0."
 
       - name: Install Apktool 3.0.3
         shell: bash
@@ -510,6 +526,9 @@ jobs:
           tree.write(path, encoding="utf-8", xml_declaration=True)
           print("Verified visible controls: gesture, media buttons, car microphone, video quality.")
           PY
+
+      - name: Add NextDNS WebView proxy without VPN
+        run: python3 dns/prepare_dns.py
 
       - name: Expand bookmark grid and hide QR placeholder panel
         shell: bash
