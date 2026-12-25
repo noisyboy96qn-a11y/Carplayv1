@@ -187,259 +187,14 @@ jobs:
           if source.count(marker) != 1:
               raise SystemExit("Could not locate the player bridge initialization footer")
           enhancement = r"""
-            // YTCar: hide YouTube app-promo/comments and request native YTCar full view
-            // when a new video is loaded or YouTube advances to another video.
-            (function installRequestedYoutubeTweaks() {
+            // Restore YouTube's original watch-page interface.
+            // No page CSS, promo hiding, metadata trimming, channel/action hiding,
+            // description removal, or comments removal is applied here.
+            // Preserve only the requested audio + native full-view behavior on
+            // a newly loaded/next video; native gesture handling stays in PlayerLayout.
+            (function installYTCarPlaybackBehavior() {
               if (!youtube()) return;
 
-              var styleId = 'ytcar-requested-youtube-ui';
-              var style = document.getElementById(styleId);
-              if (!style) {
-                style = document.createElement('style');
-                style.id = styleId;
-                style.textContent = [
-                  'ytm-app-banner, ytm-app-banner-renderer, ytm-app-promo-renderer, ytm-open-in-app-button, ytm-open-in-app-button-renderer, ytm-mobile-web-app-renderer, .open-app-button, .open-app-promo, .open-in-app, [class*="app-banner"], [class*="app-promo"], [class*="open-app"], a[href*="applink"], a[href*="play.google.com/store/apps/details?id=com.google.android.youtube"] { display: none !important; visibility: hidden !important; max-height: 0 !important; min-height: 0 !important; }',
-                  'ytm-slim-owner-renderer, ytm-slim-video-action-bar-renderer, .slim-video-metadata-info, .slim-video-metadata-actions, .slim-video-metadata-owner, .slim-video-metadata-subtitle, ytm-video-description-header-renderer, ytm-video-description-renderer, ytm-video-description-music-section-renderer, ytm-comments, ytm-comments-entry-point-renderer, ytm-comments-entry-point-header-renderer, ytm-comments-entry-point-teaser-renderer, ytm-comment-section-renderer, ytm-comment-thread-renderer, ytm-comment-thread-list-renderer, ytm-comment-renderer, ytm-comment-teaser-renderer, [section-identifier="comments-entry-point"], ytd-watch-metadata #top-row, ytd-watch-metadata #bottom-row, ytd-watch-metadata #title #info, ytd-watch-metadata #title #info-container, ytd-video-primary-info-renderer #info, ytd-video-primary-info-renderer #info-text, ytd-video-primary-info-renderer #menu, ytd-video-secondary-info-renderer, ytd-comments, ytd-comments#comments, #comments, ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] { display: none !important; visibility: hidden !important; height: 0 !important; max-height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; }'
-                ].join('\n');
-                (document.head || document.documentElement).appendChild(style);
-              }
-
-              var appPromoPattern = /(mở|open).{0,36}(youtube|ứng dụng|app)|(youtube|ứng dụng).{0,36}(mở|open|app)|open in (the )?app|watch in (the )?app|get the youtube app|mở bằng ứng dụng/i;
-              var commentPattern = /comment|bình luận/i;
-
-              function hideAppPromoAndComments() {
-                var appNodes = document.querySelectorAll(
-                  'a, button, [role="button"], [aria-label], ytm-app-banner, ytm-app-banner-renderer, ytm-app-promo-renderer, ytm-open-in-app-button, ytm-open-in-app-button-renderer, [class*="app-banner"], [class*="app-promo"], [class*="open-app"]'
-                );
-                for (var i = 0; i < appNodes.length; i++) {
-                  var el = appNodes[i];
-                  var label = (
-                    (el.textContent || '') + ' ' +
-                    (el.getAttribute('aria-label') || '') + ' ' +
-                    (el.getAttribute('title') || '') + ' ' +
-                    (el.getAttribute('href') || '')
-                  ).replace(/\s+/g, ' ').trim();
-                  if (!appPromoPattern.test(label)) continue;
-
-                  // Only hide the banner itself or a clearly identified promo wrapper.
-                  // Never climb into broad page/player containers based on text length.
-                  var target = el;
-                  var signature = (
-                    (el.tagName || '') + ' ' +
-                    (typeof el.className === 'string' ? el.className : '') + ' ' +
-                    (el.id || '')
-                  ).toLowerCase();
-                  if (!/app-banner|app-promo|open-in-app|open-app|mobile-web-app/.test(signature)) {
-                    var parent = el.parentElement;
-                    for (var depth = 0; depth < 2 && parent; depth++, parent = parent.parentElement) {
-                      var parentSignature = (
-                        (parent.tagName || '') + ' ' +
-                        (typeof parent.className === 'string' ? parent.className : '') + ' ' +
-                        (parent.id || '')
-                      ).toLowerCase();
-                      if (/app-banner|app-promo|open-in-app|open-app|mobile-web-app/.test(parentSignature)) {
-                        target = parent;
-                        break;
-                      }
-                      if (/^(ytm-player|ytm-watch|body|html)$/i.test(parent.tagName || '')) break;
-                    }
-                  }
-                  target.style.setProperty('display', 'none', 'important');
-                  target.style.setProperty('visibility', 'hidden', 'important');
-                  target.style.setProperty('max-height', '0', 'important');
-                  target.style.setProperty('pointer-events', 'none', 'important');
-                }
-
-                // YouTube changes the comments wrapper between mobile layouts;
-                // inspect semantic identifiers, not arbitrary page text.
-                var commentNodes = document.querySelectorAll(
-                  'ytm-comments, ytm-comments-entry-point-renderer, ytm-comments-entry-point-header-renderer, ytm-comments-entry-point-teaser-renderer, ytm-comment-section-renderer, ytm-comment-thread-renderer, ytm-comment-thread-list-renderer, ytm-comment-renderer, ytm-comment-teaser-renderer, [section-identifier="comments-entry-point"]'
-                );
-                for (var j = 0; j < commentNodes.length; j++) {
-                  var node = commentNodes[j];
-                  var signature = (
-                    (node.tagName || '') + ' ' +
-                    (typeof node.className === 'string' ? node.className : '') + ' ' +
-                    (node.id || '') + ' ' +
-                    (node.getAttribute('section-identifier') || '') + ' ' +
-                    (node.getAttribute('data-target-id') || '') + ' ' +
-                    (node.getAttribute('target-id') || '') + ' ' +
-                    (node.getAttribute('aria-label') || '')
-                  ).toLowerCase();
-                  if (commentPattern.test(signature)) {
-                    node.style.setProperty('display', 'none', 'important');
-                    node.style.setProperty('visibility', 'hidden', 'important');
-                    node.style.setProperty('height', '0', 'important');
-                    node.style.setProperty('max-height', '0', 'important');
-                  }
-                }
-              }
-
-              // Desktop YouTube (ytd-*) trims the primary column only:
-              // preserve the complete player subtree and the current title path,
-              // hide every other sibling in #primary-inner. The right playlist
-              // lives in #secondary and is deliberately outside this root.
-              var lastTrimmedTitleNode = null;
-              var lastTrimmedTitleText = '';
-              var titleTrimmedNodes = [];
-
-              function normalizedTitleText(value) {
-                return (value || '').replace(/\s+/g, ' ')
-                  .replace(/\s+-\s+YouTube$/i, '').trim().toLowerCase();
-              }
-
-              function currentPageTitle() {
-                var meta = document.querySelector('meta[property="og:title"], meta[name="title"]');
-                var value = meta && meta.content || '';
-                if (!value && window.ytInitialPlayerResponse &&
-                    window.ytInitialPlayerResponse.videoDetails)
-                  value = window.ytInitialPlayerResponse.videoDetails.title || '';
-                if (!value) value = document.title || '';
-                return normalizedTitleText(value);
-              }
-
-              function restoreTitleTrim() {
-                titleTrimmedNodes.forEach(function (el) {
-                  if (!el || !el.getAttribute) return;
-                  var had = el.getAttribute('data-ytcar-trim-had-display') === '1';
-                  var oldValue = el.getAttribute('data-ytcar-trim-display') || '';
-                  var oldPriority = el.getAttribute('data-ytcar-trim-priority') || '';
-                  if (had) el.style.setProperty('display', oldValue, oldPriority);
-                  else el.style.removeProperty('display');
-                  el.removeAttribute('data-ytcar-trim-had-display');
-                  el.removeAttribute('data-ytcar-trim-display');
-                  el.removeAttribute('data-ytcar-trim-priority');
-                });
-                titleTrimmedNodes = [];
-              }
-
-              function hideWatchDetailBranch(el) {
-                if (!el || el.nodeType !== 1 ||
-                    el.getAttribute('data-ytcar-trim-had-display') === '1') return;
-                var oldValue = el.style.getPropertyValue('display');
-                var oldPriority = el.style.getPropertyPriority('display');
-                el.setAttribute('data-ytcar-trim-had-display', '1');
-                el.setAttribute('data-ytcar-trim-display', oldValue);
-                el.setAttribute('data-ytcar-trim-priority', oldPriority);
-                titleTrimmedNodes.push(el);
-                el.style.setProperty('display', 'none', 'important');
-              }
-
-              function preserveTitleOnly(node, titleNode, playerNode) {
-                if (!node || !titleNode || !playerNode) return;
-                Array.from(node.children || []).forEach(function (child) {
-                  // Leave the full player subtree and right playlist untouched.
-                  if (child === playerNode || child.contains(playerNode) ||
-                      child.matches('#secondary, #related, ytd-watch-next-secondary-results-renderer') ||
-                      child.querySelector('#secondary, #related, ytd-watch-next-secondary-results-renderer')) return;
-                  if (child === titleNode || child.contains(titleNode)) {
-                    preserveTitleOnly(child, titleNode, playerNode);
-                  } else {
-                    hideWatchDetailBranch(child);
-                  }
-                });
-              }
-
-              function trimDesktopWatchDetails() {
-                if (!youtube() || !isWatchPage()) {
-                  if (titleTrimmedNodes.length) {
-                    restoreTitleTrim();
-                    lastTrimmedTitleNode = null;
-                    lastTrimmedTitleText = '';
-                  }
-                  return false;
-                }
-
-                var expected = currentPageTitle();
-
-                // Match the real visible title first, as the original app matches
-                // visible button labels instead of depending only on tag names.
-                var titleCandidates = Array.from(document.querySelectorAll(
-                  'ytd-watch-metadata h1, ytd-video-primary-info-renderer h1, ' +
-                  '#title h1, h1.title, h1, h2'
-                ));
-                var titleNode = null;
-                var titleText = '';
-                var titleScore = Infinity;
-
-                titleCandidates.forEach(function (candidate) {
-                  var text = normalizedTitleText(candidate.textContent || '');
-                  if (!text || text.length > 260) return;
-                  if (expected && text !== expected &&
-                      text.indexOf(expected) < 0 && expected.indexOf(text) < 0) return;
-                  if (!candidate.getClientRects || candidate.getClientRects().length === 0) return;
-                  var score = (candidate.tagName === 'H1' ? 0 : 10) +
-                    Math.max(0, text.length - expected.length);
-                  if (score < titleScore) {
-                    titleNode = candidate;
-                    titleText = text;
-                    titleScore = score;
-                  }
-                });
-                if (!titleNode) return false;
-
-                // Preserve the whole native player wrapper; fall back to the video node.
-                var playerNode = document.querySelector(
-                  'ytd-player, #player, #movie_player, .html5-video-player'
-                ) || document.querySelector('video');
-                if (!playerNode) return false;
-
-                // Prefer the primary watch column. If the version's DOM differs,
-                // walk ancestors of the title and player until their nearest common
-                // container is found (same parent-walk approach used by the original app).
-                var root = document.querySelector(
-                  'ytd-watch-flexy #primary-inner, ytd-watch-flexy #primary, #primary-inner'
-                );
-                if (!root || !root.contains(titleNode) || !root.contains(playerNode)) {
-                  var titleAncestors = new Set();
-                  for (var node = titleNode; node; node = node.parentElement)
-                    titleAncestors.add(node);
-                  root = playerNode;
-                  while (root && !titleAncestors.has(root)) root = root.parentElement;
-                }
-                if (!root || root === document.body ||
-                    root === document.documentElement || !root.contains(titleNode) ||
-                    !root.contains(playerNode)) return false;
-
-                if (titleNode !== lastTrimmedTitleNode || titleText !== lastTrimmedTitleText) {
-                  restoreTitleTrim();
-                  lastTrimmedTitleNode = titleNode;
-                  lastTrimmedTitleText = titleText;
-                }
-
-                preserveTitleOnly(root, titleNode, playerNode);
-                return true;
-              }
-
-              hideAppPromoAndComments();
-              trimDesktopWatchDetails();
-              var cleanupQueued = false;
-              var cleanupObserver = new MutationObserver(function () {
-                if (cleanupQueued) return;
-                cleanupQueued = true;
-                window.setTimeout(function () {
-                  cleanupQueued = false;
-                  hideAppPromoAndComments();
-                  trimDesktopWatchDetails();
-                }, 150);
-              });
-              cleanupObserver.observe(document.documentElement, {
-                childList: true,
-                subtree: true,
-                characterData: true,
-                attributes: true,
-                attributeFilter: ['aria-label', 'title', 'href', 'class', 'id', 'section-identifier', 'data-target-id']
-              });
-
-              // The original app polls YouTube's dynamic DOM every 250 ms.
-              // Keep a lighter periodic retry in addition to the mutation observer.
-              window.setInterval(function () {
-                trimDesktopWatchDetails();
-              }, 500);
-
-              // Ask the Android host to enter its native full-view path.
-              // That path also enables PlayerLayout's fullscreen swipe/touch gesture
-              // interceptor; page-only CSS setFullView() is insufficient.
               var lastAppliedToken = '';
               var activationTimer = null;
               var watchedVideos = new WeakSet();
@@ -542,30 +297,26 @@ jobs:
               if forbidden in check:
                   raise SystemExit(f"Residual ad-related JavaScript remains: {forbidden}")
           for required in (
-              "ytm-app-banner",
-              "ytm-slim-owner-renderer",
-              "ytm-slim-video-action-bar-renderer",
-              "ytd-watch-metadata #top-row",
-              "ytd-watch-metadata #bottom-row",
-              "ytd-video-secondary-info-renderer",
-              "ytd-comments#comments",
-              "trimDesktopWatchDetails",
-              "ytd-watch-flexy #primary-inner",
-              "titleAncestors",
-              "window.setInterval(function ()",
-              "replace(/\\s+/g, ' ')",
-              "ytm-comments-entry-point-header-renderer",
+              "installYTCarPlaybackBehavior",
               "__YTCar_REQUEST_NATIVE_FULL_VIEW__",
               "'yt-navigate-finish'",
-              "__YTCar_REQUEST_NATIVE_FULL_VIEW__",
               "unmute(v, 1)",
               "window.YTCarPlayer",
           ):
               if required not in check:
-                  raise SystemExit(f"Requested YouTube behavior missing: {required}")
+                  raise SystemExit(f"Required playback behavior missing: {required}")
+          for removed in (
+              "ytcar-requested-youtube-ui",
+              "trimDesktopWatchDetails",
+              "hideAppPromoAndComments",
+              "ytd-watch-metadata #top-row",
+              "ytd-comments#comments",
+          ):
+              if removed in check:
+                  raise SystemExit(f"Unexpected YouTube interface modification remains: {removed}")
           if "window.YTCarPlayer" not in check or "function report()" not in check:
               raise SystemExit("Core player bridge was unexpectedly changed")
-          print("Verified: original-app-style DOM polling, corrected title matching, player/title common-ancestor trimming, right playlist preserved, native full-view/navigation.")
+          print("Verified: original YouTube watch-page UI restored; only auto-unmute and native full-view on new video navigation remain.")
 
           # 3) Remove the now-unused app ad interception helper and redundant
           #    BrowserClient override. Without an override, WebViewClient uses its
