@@ -16,7 +16,7 @@ def require(condition, message):
 def has_id(node, name):
     return node.attrib.get(A + "id", "").endswith("/" + name)
 
-# Add a DNS settings entry without changing the original four retained settings.
+# Add a Custom DNS settings entry without changing the original four retained settings.
 layout_path = DECODED / "res/layout/phone_home.xml"
 tree = ET.parse(layout_path)
 layout_root = tree.getroot()
@@ -26,17 +26,18 @@ settings_scroll = next((n for n in settings_panel.iter() if has_id(n, "phone_set
 require(settings_scroll is not None, "phone_settings_scroll not found")
 content = list(settings_scroll)[0]
 
-if not any(has_id(n, "nextdns_settings_open") for n in content.iter()):
+dns_row = next((n for n in content.iter() if has_id(n, "nextdns_settings_open")), None)
+if dns_row is None:
     anchor = next((n for n in list(content)
                    if n.tag.endswith("TextView")
                    and n.attrib.get(A + "text") == "@string/video_quality_title"), None)
     require(anchor is not None, "Could not locate video-quality section for DNS entry")
 
     heading = ET.Element("TextView", {
-        A + "text": "DNS riêng",
+        A + "text": "Custom DNS",
         "style": "@style/PhoneSectionTitle"
     })
-    row = ET.Element("LinearLayout", {
+    dns_row = ET.Element("LinearLayout", {
         A + "id": "@+id/nextdns_settings_open",
         A + "clickable": "true",
         A + "focusable": "true",
@@ -45,19 +46,31 @@ if not any(has_id(n, "nextdns_settings_open") for n in content.iter()):
         A + "contentDescription": "Nhập địa chỉ NextDNS cho WebView của YTCar",
         "style": "@style/PhoneSettingsCard"
     })
-    ET.SubElement(row, "TextView", {
-        A + "text": "NextDNS · không dùng VPN",
+    ET.SubElement(dns_row, "TextView", {
+        A + "text": "NextDNS",
         "style": "@style/PhonePermissionTitle"
     })
-    ET.SubElement(row, "TextView", {
+    ET.SubElement(dns_row, "TextView", {
         A + "text": "Nhập hostname NextDNS để áp dụng cho YTCar",
         A + "layout_marginTop": "4.0dip",
         "style": "@style/PhoneLead"
     })
     position = list(content).index(anchor)
     content.insert(position, heading)
-    content.insert(position + 1, row)
-    tree.write(layout_path, encoding="utf-8", xml_declaration=True)
+    content.insert(position + 1, dns_row)
+else:
+    heading = next((n for n in list(content)
+                    if n.tag.endswith("TextView")
+                    and n.attrib.get(A + "text") in ("DNS riêng", "Custom DNS")), None)
+    if heading is not None:
+        heading.set(A + "text", "Custom DNS")
+    row_title = next((n for n in dns_row.iter()
+                      if n.tag.endswith("TextView")
+                      and n.attrib.get(A + "text", "").startswith("NextDNS")), None)
+    if row_title is not None:
+        row_title.set(A + "text", "NextDNS")
+
+tree.write(layout_path, encoding="utf-8", xml_declaration=True)
 
 # Register the Application early so proxy configuration is installed before WebView startup.
 manifest_path = DECODED / "AndroidManifest.xml"
@@ -139,7 +152,6 @@ require("removeImplicitRules" in builder_source,
 require("addDirect" in builder_source,
         "Bundled WebKit ProxyConfig.Builder lacks addDirect() fallback")
 
-
 javac = Path(os.environ.get("JAVA_HOME", "")) / "bin/javac"
 d8 = build_tools / "d8"
 require(javac.exists(), "javac not found")
@@ -186,6 +198,12 @@ target_dex.write_bytes(generated_dex.read_bytes())
 check_layout = ET.parse(layout_path).getroot()
 require(any(has_id(n, "nextdns_settings_open") for n in check_layout.iter()),
         "NextDNS settings row missing")
+require(any(n.attrib.get(A + "text") == "Custom DNS"
+            for n in check_layout.iter() if n.tag.endswith("TextView")),
+        "Custom DNS settings heading missing")
+require(not any(n.attrib.get(A + "text") == "NextDNS · không dùng VPN"
+                for n in check_layout.iter() if n.tag.endswith("TextView")),
+        "Obsolete no-VPN label remains in settings row")
 check_manifest = ET.parse(manifest_path).getroot()
 check_app = check_manifest.find("application")
 require(check_app.attrib.get(A + "name") == application_name,
@@ -204,7 +222,9 @@ require(method_name in main_activity.read_text(encoding="utf-8"),
 require(target_dex.stat().st_size > 20000,
         "New DEX unexpectedly small; AndroidX WebKit may not have been packaged")
 
-print("NextDNS WebView proxy integration prepared:")
+print("Custom DNS WebView proxy integration prepared:")
+print("- DNS page uses a shared back/title toolbar and has no explanatory subtitle")
+print("- Settings entry label is Custom DNS / NextDNS; no no-VPN suffix")
 print("- Uses AndroidX ProxyController / PROXY_OVERRIDE")
 print("- Local HTTP CONNECT proxy binds only to 127.0.0.1")
 print("- DNS A/AAAA lookups use NextDNS DoH")
