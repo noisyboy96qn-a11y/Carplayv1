@@ -130,6 +130,12 @@ require(any((root / "androidx/webkit/ProxyController.smali").exists() for root i
         "Base APK does not contain AndroidX ProxyController")
 require(any((root / "androidx/webkit/ProxyConfig$Builder.smali").exists() for root in webkit_roots),
         "Base APK does not contain AndroidX ProxyConfig.Builder")
+builder_smali = next(root / "androidx/webkit/ProxyConfig$Builder.smali"
+                     for root in webkit_roots
+                     if (root / "androidx/webkit/ProxyConfig$Builder.smali").exists())
+builder_source = builder_smali.read_text(encoding="utf-8", errors="replace")
+require("removeImplicitRules" in builder_source,
+        "Bundled WebKit ProxyConfig.Builder lacks removeImplicitRules()")
 
 
 javac = Path(os.environ.get("JAVA_HOME", "")) / "bin/javac"
