@@ -1,0 +1,682 @@
+package com.otonoj1301.ytcar.dns;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URI;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import javax.net.ssl.HttpsURLConnection;
+
+/**
+ * Loopback HTTP CONNECT proxy. WebView sends its HTTP/HTTPS requests here;
+ * the proxy resolves origin hostnames through the user's NextDNS profile.
+ * It does not create a VPN interface or alter Android's DNS settings.
+ */
+public final class NextDnsHttpProxy implements Closeable {
+    private static final String DOH_HOST = "dns.nextdns.io";
+    private static final int DOH_TIMEOUT_MS = 7000;
+    private static final int CONNECT_TIMEOUT_MS = 12000;
+    private static final int MAX_HEADER_BYTES = 64 * 1024;
+
+    private final String configId;
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final Map<String, CacheEntry> dnsCache = new ConcurrentHashMap<>();
+    private final ExecutorService clients = Executors.newCachedThreadPool();
+    private ServerSocket serverSocket;
+    private Thread acceptThread;
+
+    private static final class CacheEntry {
+        final List<InetAddress> addresses;
+        final long expiresAt;
+        CacheEntry(List<InetAddress> addresses, long expiresAt) {
+            this.addresses = addresses;
+            this.expiresAt = expiresAt;
+        }
+    }
+
+    private static final class DnsAnswer {
+        final List<InetAddress> addresses = new ArrayList<>();
+        final List<String> aliases = new ArrayList<>();
+        long ttl = 60;
+    }
+
+    private static final class NameResult {
+        final String value;
+        final int nextOffset;
+        NameResult(String value, int nextOffset) {
+            this.value = value;
+            this.nextOffset = nextOffset;
+        }
+    }
+
+    private static final class HostPort {
+        final String host;
+        final int port;
+        HostPort(String host, int port) {
+            this.host = host;
+            this.port = port;
+        }
+    }
+
+    public NextDnsHttpProxy(String configId) {
+        this.configId = configId;
+    }
+
+    public synchronized int start() throws IOException {
+        if (closed.get()) throw new IOException("Proxy has already been closed");
+        if (serverSocket != null && serverSocket.isBound()) return serverSocket.getLocalPort();
+
+        serverSocket = new ServerSocket();
+        serverSocket.setReuseAddress(true);
+        serverSocket.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}), 0), 64);
+
+        acceptThread = new Thread(this::acceptLoop, "YTCar-NextDNS-Proxy");
+        acceptThread.setDaemon(true);
+        acceptThread.start();
+        return serverSocket.getLocalPort();
+    }
+
+    public boolean isClosed() {
+        return closed.get();
+    }
+
+    private void acceptLoop() {
+        while (!closed.get()) {
+            try {
+                Socket client = serverSocket.accept();
+                client.setTcpNoDelay(true);
+                clients.execute(() -> handleClient(client));
+            } catch (IOException error) {
+                if (!closed.get()) {
+                    // A transient accept error should not terminate the whole proxy.
+                    try { Thread.sleep(100); } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                // Keep serving existing WebView connections.
+            }
+        }
+    }
+
+    private void handleClient(Socket client) {
+        try (Socket clientSocket = client) {
+            clientSocket.setSoTimeout(30000);
+            BufferedInputStream input = new BufferedInputStream(clientSocket.getInputStream());
+            BufferedOutputStream output = new BufferedOutputStream(clientSocket.getOutputStream());
+
+            String requestLine = readLine(input, MAX_HEADER_BYTES);
+            if (requestLine == null || requestLine.isEmpty()) return;
+
+            List<String> headers = new ArrayList<>();
+            int headerBytes = requestLine.length();
+            String line;
+            while ((line = readLine(input, MAX_HEADER_BYTES - headerBytes)) != null && !line.isEmpty()) {
+                headerBytes += line.length() + 2;
+                if (headerBytes > MAX_HEADER_BYTES) {
+                    writeError(output, 431, "Request Header Fields Too Large");
+                    return;
+                }
+                headers.add(line);
+            }
+            if (line == null) return;
+
+            String[] parts = requestLine.split(" ", 3);
+            if (parts.length != 3) {
+                writeError(output, 400, "Bad Request");
+                return;
+            }
+
+            String method = parts[0].toUpperCase(Locale.ROOT);
+            String target = parts[1];
+
+            if ("CONNECT".equals(method)) {
+                HostPort authority = parseAuthority(target, 443);
+                if (authority == null) {
+                    writeError(output, 400, "Invalid CONNECT target");
+                    return;
+                }
+                Socket upstream = connect(authority.host, authority.port);
+                if (upstream == null) {
+                    writeError(output, 502, "DNS or upstream connection failed");
+                    return;
+                }
+                try (Socket remote = upstream) {
+                    output.write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    output.flush();
+                    relayBidirectional(clientSocket, input, output, remote);
+                }
+                return;
+            }
+
+            URI uri = parseRequestUri(target, headers);
+            if (uri == null || uri.getHost() == null) {
+                writeError(output, 400, "Invalid HTTP request target");
+                return;
+            }
+
+            String scheme = uri.getScheme() == null ? "http" : uri.getScheme().toLowerCase(Locale.ROOT);
+            if (!"http".equals(scheme)) {
+                writeError(output, 400, "Use CONNECT for HTTPS requests");
+                return;
+            }
+            String host = uri.getHost();
+            int port = uri.getPort() > 0 ? uri.getPort() : 80;
+            Socket upstream = connect(host, port);
+            if (upstream == null) {
+                writeError(output, 502, "DNS or upstream connection failed");
+                return;
+            }
+
+            try (Socket remote = upstream) {
+                BufferedOutputStream upstreamOut = new BufferedOutputStream(remote.getOutputStream());
+                BufferedInputStream upstreamIn = new BufferedInputStream(remote.getInputStream());
+
+                boolean websocketUpgrade = hasHeader(headers, "upgrade", "websocket");
+                String path = uri.getRawPath();
+                if (path == null || path.isEmpty()) path = "/";
+                if (uri.getRawQuery() != null) path += "?" + uri.getRawQuery();
+
+                String rewritten = parts[0] + " " + path + " " + parts[2] + "\r\n";
+                upstreamOut.write(rewritten.getBytes(StandardCharsets.ISO_8859_1));
+
+                boolean hasExpect = hasHeaderPrefix(headers, "expect:");
+                for (String header : headers) {
+                    String lower = header.toLowerCase(Locale.ROOT);
+                    if (lower.startsWith("proxy-connection:") || lower.startsWith("proxy-authorization:")) continue;
+                    if (!websocketUpgrade && lower.startsWith("connection:")) continue;
+                    upstreamOut.write((header + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
+                }
+                if (!websocketUpgrade) {
+                    upstreamOut.write("Connection: close\r\n".getBytes(StandardCharsets.US_ASCII));
+                }
+                upstreamOut.write("\r\n".getBytes(StandardCharsets.US_ASCII));
+                upstreamOut.flush();
+
+                if (hasExpect) {
+                    output.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    output.flush();
+                }
+
+                if (websocketUpgrade) {
+                    relayBidirectional(clientSocket, input, output, remote);
+                    return;
+                }
+
+                long contentLength = getContentLength(headers);
+                boolean chunked = hasHeaderValue(headers, "transfer-encoding", "chunked");
+                if (contentLength > 0) {
+                    if (!copyExactly(input, upstreamOut, contentLength)) return;
+                } else if (chunked) {
+                    if (!copyChunked(input, upstreamOut)) return;
+                }
+                upstreamOut.flush();
+                try { remote.shutdownOutput(); } catch (IOException ignored) {}
+
+                copyUntilEof(upstreamIn, output);
+                output.flush();
+            }
+        } catch (Exception ignored) {
+            // A single malformed request or dropped connection must not stop the proxy.
+        }
+    }
+
+    private Socket connect(String host, int port) {
+        try {
+            List<InetAddress> addresses = resolve(host, 0);
+            for (InetAddress address : addresses) {
+                Socket socket = new Socket();
+                try {
+                    socket.setTcpNoDelay(true);
+                    socket.connect(new InetSocketAddress(address, port), CONNECT_TIMEOUT_MS);
+                    return socket;
+                } catch (IOException error) {
+                    try { socket.close(); } catch (IOException ignored) {}
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private List<InetAddress> resolve(String host, int depth) throws IOException {
+        if (depth > 5) throw new IOException("Too many DNS aliases");
+        String normalized = stripBrackets(host).toLowerCase(Locale.ROOT);
+
+        if (isIpLiteral(normalized)) {
+            try {
+                return Collections.singletonList(InetAddress.getByName(normalized));
+            } catch (Exception e) {
+                throw new IOException("Invalid IP literal", e);
+            }
+        }
+
+        CacheEntry cached = dnsCache.get(normalized);
+        long now = System.currentTimeMillis();
+        if (cached != null && cached.expiresAt > now) {
+            if (cached.addresses.isEmpty()) throw new IOException("DNS name not found");
+            return cached.addresses;
+        }
+
+        DnsAnswer a = queryDns(normalized, 1);
+        DnsAnswer aaaa = queryDns(normalized, 28);
+        List<InetAddress> addresses = new ArrayList<>();
+        addresses.addAll(a.addresses);
+        addresses.addAll(aaaa.addresses);
+
+        long ttl = Math.min(a.ttl, aaaa.ttl);
+        ttl = Math.max(15, Math.min(ttl, 3600));
+
+        if (addresses.isEmpty()) {
+            dnsCache.put(normalized, new CacheEntry(Collections.emptyList(), now + 15000));
+            String alias = !a.aliases.isEmpty() ? a.aliases.get(0)
+                    : (!aaaa.aliases.isEmpty() ? aaaa.aliases.get(0) : null);
+            if (alias != null && !alias.equalsIgnoreCase(normalized)) return resolve(alias, depth + 1);
+            throw new IOException("NextDNS returned no A/AAAA records for " + normalized);
+        }
+
+        List<InetAddress> immutable = Collections.unmodifiableList(new ArrayList<>(addresses));
+        dnsCache.put(normalized, new CacheEntry(immutable, now + ttl * 1000L));
+        return immutable;
+    }
+
+    private DnsAnswer queryDns(String host, int type) throws IOException {
+        int id = (int) (System.nanoTime() & 0xffff);
+        byte[] query = buildDnsQuery(host, type, id);
+        URL url = new URL("https://" + DOH_HOST + "/" + configId);
+        HttpsURLConnection connection = (HttpsURLConnection) url.openConnection(Proxy.NO_PROXY);
+        connection.setConnectTimeout(DOH_TIMEOUT_MS);
+        connection.setReadTimeout(DOH_TIMEOUT_MS);
+        connection.setRequestMethod("POST");
+        connection.setDoOutput(true);
+        connection.setUseCaches(false);
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestProperty("Content-Type", "application/dns-message");
+        connection.setRequestProperty("Accept", "application/dns-message");
+        connection.setFixedLengthStreamingMode(query.length);
+
+        try {
+            try (OutputStream out = connection.getOutputStream()) {
+                out.write(query);
+            }
+            int code = connection.getResponseCode();
+            if (code != 200) throw new IOException("NextDNS DoH returned HTTP " + code);
+            byte[] response;
+            try (InputStream in = connection.getInputStream()) {
+                response = readAll(in, 65535);
+            }
+            return parseDnsAnswer(response, id);
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static byte[] buildDnsQuery(String host, int type, int id) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeU16(out, id);
+        writeU16(out, 0x0100); // recursion desired
+        writeU16(out, 1);      // one question
+        writeU16(out, 0);
+        writeU16(out, 0);
+        writeU16(out, 0);
+
+        String name = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
+        for (String label : name.split("\\.")) {
+            byte[] bytes = label.getBytes(StandardCharsets.US_ASCII);
+            if (bytes.length == 0 || bytes.length > 63) throw new IOException("Invalid DNS label");
+            out.write(bytes.length);
+            out.write(bytes);
+        }
+        out.write(0);
+        writeU16(out, type);
+        writeU16(out, 1); // IN
+        return out.toByteArray();
+    }
+
+    private static DnsAnswer parseDnsAnswer(byte[] message, int expectedId) throws IOException {
+        if (message == null || message.length < 12) throw new IOException("Invalid DNS response");
+        if (readU16(message, 0) != expectedId) throw new IOException("DNS transaction ID mismatch");
+        int flags = readU16(message, 2);
+        if ((flags & 0x8000) == 0) throw new IOException("Not a DNS response");
+        int rcode = flags & 0x000f;
+        if (rcode != 0) throw new IOException("DNS response error " + rcode);
+
+        int questions = readU16(message, 4);
+        int answers = readU16(message, 6);
+        int offset = 12;
+
+        for (int i = 0; i < questions; i++) {
+            NameResult name = readDnsName(message, offset);
+            offset = name.nextOffset + 4;
+            if (offset > message.length) throw new IOException("Truncated DNS question");
+        }
+
+        DnsAnswer result = new DnsAnswer();
+        for (int i = 0; i < answers; i++) {
+            NameResult name = readDnsName(message, offset);
+            offset = name.nextOffset;
+            if (offset + 10 > message.length) throw new IOException("Truncated DNS record");
+
+            int type = readU16(message, offset);
+            int recordClass = readU16(message, offset + 2);
+            long ttl = readU32(message, offset + 4);
+            int rdLength = readU16(message, offset + 8);
+            offset += 10;
+            if (rdLength < 0 || offset + rdLength > message.length) throw new IOException("Invalid DNS record length");
+
+            if (recordClass == 1) {
+                if (type == 1 && rdLength == 4) {
+                    byte[] raw = new byte[4];
+                    System.arraycopy(message, offset, raw, 0, 4);
+                    result.addresses.add(InetAddress.getByAddress(raw));
+                    result.ttl = Math.min(result.ttl, ttl);
+                } else if (type == 28 && rdLength == 16) {
+                    byte[] raw = new byte[16];
+                    System.arraycopy(message, offset, raw, 0, 16);
+                    result.addresses.add(InetAddress.getByAddress(raw));
+                    result.ttl = Math.min(result.ttl, ttl);
+                } else if (type == 5) {
+                    NameResult alias = readDnsName(message, offset);
+                    if (alias.value != null && !alias.value.isEmpty()) result.aliases.add(alias.value);
+                    result.ttl = Math.min(result.ttl, ttl);
+                }
+            }
+            offset += rdLength;
+        }
+        return result;
+    }
+
+    private static NameResult readDnsName(byte[] message, int start) throws IOException {
+        StringBuilder name = new StringBuilder();
+        int offset = start;
+        int next = -1;
+        int hops = 0;
+
+        while (true) {
+            if (offset < 0 || offset >= message.length || hops++ > 128) {
+                throw new IOException("Malformed compressed DNS name");
+            }
+            int length = message[offset] & 0xff;
+            if (length == 0) {
+                if (next < 0) next = offset + 1;
+                break;
+            }
+            if ((length & 0xc0) == 0xc0) {
+                if (offset + 1 >= message.length) throw new IOException("Truncated DNS pointer");
+                int pointer = ((length & 0x3f) << 8) | (message[offset + 1] & 0xff);
+                if (next < 0) next = offset + 2;
+                offset = pointer;
+                continue;
+            }
+            if ((length & 0xc0) != 0 || offset + 1 + length > message.length) {
+                throw new IOException("Invalid DNS label");
+            }
+            if (name.length() > 0) name.append('.');
+            for (int i = 0; i < length; i++) {
+                int value = message[offset + 1 + i] & 0xff;
+                if (value < 33 || value > 126) throw new IOException("Unsupported DNS label byte");
+                name.append((char) value);
+            }
+            offset += 1 + length;
+        }
+        return new NameResult(name.toString(), next);
+    }
+
+    private static byte[] readAll(InputStream in, int maximum) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int count;
+        while ((count = in.read(buffer)) != -1) {
+            out.write(buffer, 0, count);
+            if (out.size() > maximum) throw new IOException("Response too large");
+        }
+        return out.toByteArray();
+    }
+
+    private static void writeU16(OutputStream out, int value) throws IOException {
+        out.write((value >>> 8) & 0xff);
+        out.write(value & 0xff);
+    }
+
+    private static int readU16(byte[] data, int offset) {
+        return ((data[offset] & 0xff) << 8) | (data[offset + 1] & 0xff);
+    }
+
+    private static long readU32(byte[] data, int offset) {
+        return ((long) (data[offset] & 0xff) << 24)
+                | ((long) (data[offset + 1] & 0xff) << 16)
+                | ((long) (data[offset + 2] & 0xff) << 8)
+                | (long) (data[offset + 3] & 0xff);
+    }
+
+    private static boolean isIpLiteral(String host) {
+        if (host.indexOf(':') >= 0) return true;
+        return host.matches("[0-9]{1,3}(\\\\.[0-9]{1,3}){3}");
+    }
+
+    private static String stripBrackets(String host) {
+        if (host != null && host.startsWith("[") && host.endsWith("]")) {
+            return host.substring(1, host.length() - 1);
+        }
+        return host == null ? "" : host;
+    }
+
+    private static HostPort parseAuthority(String authority, int defaultPort) {
+        if (authority == null || authority.isEmpty()) return null;
+        try {
+            String host;
+            int port = defaultPort;
+            if (authority.startsWith("[")) {
+                int end = authority.indexOf(']');
+                if (end <= 1) return null;
+                host = authority.substring(1, end);
+                if (end + 1 < authority.length()) {
+                    if (authority.charAt(end + 1) != ':') return null;
+                    port = Integer.parseInt(authority.substring(end + 2));
+                }
+            } else {
+                int colon = authority.lastIndexOf(':');
+                if (colon > 0 && authority.indexOf(':') == colon) {
+                    host = authority.substring(0, colon);
+                    port = Integer.parseInt(authority.substring(colon + 1));
+                } else {
+                    host = authority;
+                }
+            }
+            if (port < 1 || port > 65535 || host.isEmpty()) return null;
+            return new HostPort(host, port);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static URI parseRequestUri(String target, List<String> headers) {
+        try {
+            URI uri = new URI(target);
+            if (uri.isAbsolute()) return uri;
+            String hostHeader = getHeader(headers, "host");
+            if (hostHeader == null) return null;
+            HostPort authority = parseAuthority(hostHeader, 80);
+            if (authority == null) return null;
+            String path = target.startsWith("/") ? target : "/" + target;
+            return new URI("http", null, authority.host, authority.port, path, null, null);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String getHeader(List<String> headers, String name) {
+        String prefix = name.toLowerCase(Locale.ROOT) + ":";
+        for (String header : headers) {
+            if (header.toLowerCase(Locale.ROOT).startsWith(prefix)) {
+                return header.substring(header.indexOf(':') + 1).trim();
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasHeaderPrefix(List<String> headers, String prefix) {
+        String lowerPrefix = prefix.toLowerCase(Locale.ROOT);
+        for (String header : headers) if (header.toLowerCase(Locale.ROOT).startsWith(lowerPrefix)) return true;
+        return false;
+    }
+
+    private static boolean hasHeader(List<String> headers, String name, String expected) {
+        String value = getHeader(headers, name);
+        return value != null && value.toLowerCase(Locale.ROOT).contains(expected.toLowerCase(Locale.ROOT));
+    }
+
+    private static boolean hasHeaderValue(List<String> headers, String name, String expected) {
+        String value = getHeader(headers, name);
+        return value != null && value.toLowerCase(Locale.ROOT).contains(expected.toLowerCase(Locale.ROOT));
+    }
+
+    private static long getContentLength(List<String> headers) {
+        try {
+            String value = getHeader(headers, "content-length");
+            return value == null ? 0 : Math.max(0, Long.parseLong(value));
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private static String readLine(InputStream input, int maximum) throws IOException {
+        ByteArrayOutputStream line = new ByteArrayOutputStream();
+        while (line.size() <= maximum) {
+            int value = input.read();
+            if (value == -1) return line.size() == 0 ? null : line.toString("ISO-8859-1");
+            if (value == '\n') {
+                byte[] bytes = line.toByteArray();
+                int length = bytes.length;
+                if (length > 0 && bytes[length - 1] == '\r') length--;
+                return new String(bytes, 0, length, StandardCharsets.ISO_8859_1);
+            }
+            line.write(value);
+        }
+        throw new IOException("HTTP header line too long");
+    }
+
+    private static boolean copyExactly(InputStream in, OutputStream out, long length) throws IOException {
+        byte[] buffer = new byte[8192];
+        long remaining = length;
+        while (remaining > 0) {
+            int count = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+            if (count < 0) return false;
+            out.write(buffer, 0, count);
+            remaining -= count;
+        }
+        return true;
+    }
+
+    private static boolean copyChunked(InputStream in, OutputStream out) throws IOException {
+        while (true) {
+            String sizeLine = readLine(in, 8192);
+            if (sizeLine == null) return false;
+            out.write((sizeLine + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
+            String sizeToken = sizeLine.split(";", 2)[0].trim();
+            long size;
+            try { size = Long.parseLong(sizeToken, 16); }
+            catch (Exception e) { return false; }
+
+            if (size > 0) {
+                if (!copyExactly(in, out, size)) return false;
+                out.write("\r\n".getBytes(StandardCharsets.US_ASCII));
+                continue;
+            }
+
+            String trailer;
+            while ((trailer = readLine(in, 8192)) != null) {
+                out.write((trailer + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
+                if (trailer.isEmpty()) break;
+            }
+            return trailer != null;
+        }
+    }
+
+    private static void copyUntilEof(InputStream in, OutputStream out) throws IOException {
+        byte[] buffer = new byte[16384];
+        int count;
+        while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+    }
+
+    private static void relayBidirectional(Socket client, InputStream clientIn,
+                                           OutputStream clientOut, Socket remote) throws IOException {
+        InputStream remoteIn = remote.getInputStream();
+        OutputStream remoteOut = remote.getOutputStream();
+
+        Thread upload = new Thread(() -> {
+            try {
+                copyUntilEof(clientIn, remoteOut);
+                remote.shutdownOutput();
+            } catch (IOException ignored) {
+                try { remote.shutdownOutput(); } catch (IOException ignoredAgain) {}
+            }
+        }, "YTCar-Proxy-Upload");
+
+        Thread download = new Thread(() -> {
+            try {
+                copyUntilEof(remoteIn, clientOut);
+                client.shutdownOutput();
+            } catch (IOException ignored) {
+                try { client.shutdownOutput(); } catch (IOException ignoredAgain) {}
+            }
+        }, "YTCar-Proxy-Download");
+
+        upload.setDaemon(true);
+        download.setDaemon(true);
+        upload.start();
+        download.start();
+
+        try {
+            upload.join();
+            download.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Proxy tunnel interrupted", e);
+        }
+    }
+
+    private static void writeError(OutputStream out, int code, String reason) {
+        try {
+            byte[] body = (reason + "\n").getBytes(StandardCharsets.US_ASCII);
+            String headers = "HTTP/1.1 " + code + " " + reason + "\r\n"
+                    + "Connection: close\r\n"
+                    + "Content-Type: text/plain; charset=utf-8\r\n"
+                    + "Content-Length: " + body.length + "\r\n\r\n";
+            out.write(headers.getBytes(StandardCharsets.US_ASCII));
+            out.write(body);
+            out.flush();
+        } catch (IOException ignored) {
+        }
+    }
+
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) return;
+        try { if (serverSocket != null) serverSocket.close(); } catch (IOException ignored) {}
+        clients.shutdownNow();
+        if (acceptThread != null) acceptThread.interrupt();
+    }
+}
