@@ -136,6 +136,8 @@ builder_smali = next(root / "androidx/webkit/ProxyConfig$Builder.smali"
 builder_source = builder_smali.read_text(encoding="utf-8", errors="replace")
 require("removeImplicitRules" in builder_source,
         "Bundled WebKit ProxyConfig.Builder lacks removeImplicitRules()")
+require("addDirect" in builder_source,
+        "Bundled WebKit ProxyConfig.Builder lacks addDirect() fallback")
 
 
 javac = Path(os.environ.get("JAVA_HOME", "")) / "bin/javac"
