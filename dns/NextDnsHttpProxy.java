@@ -30,6 +30,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -47,11 +51,31 @@ public final class NextDnsHttpProxy implements Closeable {
 
     private final String configId;
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private static final int MAX_DNS_CACHE_ENTRIES = 512;
     private final Map<String, CacheEntry> dnsCache = new ConcurrentHashMap<>();
     private final Map<String, FutureTask<List<InetAddress>>> inFlightDns = new ConcurrentHashMap<>();
-    private final ExecutorService clients = Executors.newCachedThreadPool();
+
+    // Bound concurrent sockets/threads so long-lived CONNECT tunnels cannot grow
+    // the process without limit. Core threads may time out while the proxy is idle.
+    private final ThreadPoolExecutor clients = new ThreadPoolExecutor(
+            4, 32, 30L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(64),
+            runnable -> {
+                Thread thread = new Thread(runnable, "YTCar-Proxy-Client");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.AbortPolicy());
     private final ExecutorService dnsQueries = Executors.newFixedThreadPool(8);
-    private final ExecutorService upstreamConnectors = Executors.newCachedThreadPool();
+    private final ThreadPoolExecutor upstreamConnectors = new ThreadPoolExecutor(
+            4, 16, 30L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(64),
+            runnable -> {
+                Thread thread = new Thread(runnable, "YTCar-Proxy-Upstream");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.AbortPolicy());
 
     private ServerSocket serverSocket;
     private Thread acceptThread;
@@ -134,7 +158,11 @@ public final class NextDnsHttpProxy implements Closeable {
             try {
                 Socket client = serverSocket.accept();
                 client.setTcpNoDelay(true);
-                clients.execute(() -> handleClient(client));
+                try {
+                    clients.execute(() -> handleClient(client));
+                } catch (RejectedExecutionException overloaded) {
+                    try { client.close(); } catch (IOException ignored) {}
+                }
             } catch (IOException error) {
                 if (!closed.get()) {
                     // A transient accept error should not terminate the whole proxy.
@@ -363,6 +391,25 @@ public final class NextDnsHttpProxy implements Closeable {
         return connected;
     }
 
+    private void cacheDns(String host, CacheEntry entry) {
+        long now = System.currentTimeMillis();
+        if (dnsCache.size() >= MAX_DNS_CACHE_ENTRIES && !dnsCache.containsKey(host)) {
+            dnsCache.entrySet().removeIf(item -> item.getValue().expiresAt <= now);
+            if (dnsCache.size() >= MAX_DNS_CACHE_ENTRIES) {
+                String oldestKey = null;
+                long oldestExpiry = Long.MAX_VALUE;
+                for (Map.Entry<String, CacheEntry> item : dnsCache.entrySet()) {
+                    if (item.getValue().expiresAt < oldestExpiry) {
+                        oldestExpiry = item.getValue().expiresAt;
+                        oldestKey = item.getKey();
+                    }
+                }
+                if (oldestKey != null) dnsCache.remove(oldestKey);
+            }
+        }
+        dnsCache.put(host, entry);
+    }
+
     private List<InetAddress> resolve(String host, int depth) throws IOException {
         if (depth > 5) throw new IOException("Too many DNS aliases");
         String normalized = stripBrackets(host).toLowerCase(Locale.ROOT);
@@ -436,7 +483,7 @@ public final class NextDnsHttpProxy implements Closeable {
         }
 
         if (aError instanceof DnsPolicyException || aaaaError instanceof DnsPolicyException) {
-            dnsCache.put(normalized, new CacheEntry(Collections.emptyList(), now + 60000L));
+            cacheDns(normalized, new CacheEntry(Collections.emptyList(), now + 60000L));
             throw new DnsPolicyException("NextDNS denied " + normalized);
         }
 
@@ -465,7 +512,7 @@ public final class NextDnsHttpProxy implements Closeable {
                     : (aaaa != null && !aaaa.aliases.isEmpty() ? aaaa.aliases.get(0) : null);
             if (alias != null && !alias.equalsIgnoreCase(normalized)) {
                 List<InetAddress> result = resolve(alias, depth + 1);
-                dnsCache.put(normalized, new CacheEntry(result, now + ttl * 1000L));
+                cacheDns(normalized, new CacheEntry(result, now + ttl * 1000L));
                 return result;
             }
 
@@ -473,7 +520,7 @@ public final class NextDnsHttpProxy implements Closeable {
                 return resolveWithSystemDns(normalized, now);
             }
 
-            dnsCache.put(normalized, new CacheEntry(Collections.emptyList(), now + 15000L));
+            cacheDns(normalized, new CacheEntry(Collections.emptyList(), now + 15000L));
             throw new IOException("NextDNS returned no A/AAAA records for " + normalized);
         }
 
@@ -484,13 +531,13 @@ public final class NextDnsHttpProxy implements Closeable {
             boolean allZero = true;
             for (byte value : raw) if (value != 0) { allZero = false; break; }
             if (allZero) {
-                dnsCache.put(normalized, new CacheEntry(Collections.emptyList(), now + 60000L));
+                cacheDns(normalized, new CacheEntry(Collections.emptyList(), now + 60000L));
                 throw new DnsPolicyException("NextDNS returned a null sink address for " + normalized);
             }
         }
 
         List<InetAddress> immutable = Collections.unmodifiableList(new ArrayList<>(addresses));
-        dnsCache.put(normalized, new CacheEntry(immutable, now + ttl * 1000L));
+        cacheDns(normalized, new CacheEntry(immutable, now + ttl * 1000L));
         return immutable;
     }
 
@@ -520,7 +567,7 @@ public final class NextDnsHttpProxy implements Closeable {
             List<InetAddress> result = new ArrayList<>();
             Collections.addAll(result, resolved);
             List<InetAddress> immutable = Collections.unmodifiableList(result);
-            dnsCache.put(host, new CacheEntry(immutable, now + 30000L));
+            cacheDns(host, new CacheEntry(immutable, now + 30000L));
             return immutable;
         } catch (IOException error) {
             throw new IOException("NextDNS DoH unavailable and system DNS fallback failed for " + host, error);
