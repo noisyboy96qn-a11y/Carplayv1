@@ -55,6 +55,12 @@ public final class NextDnsHttpProxy implements Closeable {
         }
     }
 
+    private static final class DnsTransportException extends IOException {
+        DnsTransportException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
     private static final class DnsAnswer {
         final List<InetAddress> addresses = new ArrayList<>();
         final List<String> aliases = new ArrayList<>();
@@ -280,8 +286,16 @@ public final class NextDnsHttpProxy implements Closeable {
             return cached.addresses;
         }
 
-        DnsAnswer a = queryDns(normalized, 1);
-        DnsAnswer aaaa = queryDns(normalized, 28);
+        DnsAnswer a;
+        DnsAnswer aaaa;
+        try {
+            a = queryDns(normalized, 1);
+            aaaa = queryDns(normalized, 28);
+        } catch (DnsTransportException unavailable) {
+            // Keep WebView usable if the DoH endpoint cannot be reached at all.
+            // Valid DNS block/deny responses are parsed separately and never reach this fallback.
+            return resolveWithSystemDns(normalized, now);
+        }
         List<InetAddress> addresses = new ArrayList<>();
         addresses.addAll(a.addresses);
         addresses.addAll(aaaa.addresses);
@@ -302,6 +316,22 @@ public final class NextDnsHttpProxy implements Closeable {
         return immutable;
     }
 
+    private List<InetAddress> resolveWithSystemDns(String host, long now) throws IOException {
+        try {
+            InetAddress[] resolved = InetAddress.getAllByName(host);
+            if (resolved == null || resolved.length == 0) {
+                throw new IOException("System DNS returned no addresses for " + host);
+            }
+            List<InetAddress> result = new ArrayList<>();
+            Collections.addAll(result, resolved);
+            List<InetAddress> immutable = Collections.unmodifiableList(result);
+            dnsCache.put(host, new CacheEntry(immutable, now + 30000L));
+            return immutable;
+        } catch (IOException error) {
+            throw new IOException("NextDNS DoH unavailable and system DNS fallback failed for " + host, error);
+        }
+    }
+
     private DnsAnswer queryDns(String host, int type) throws IOException {
         int id = (int) (System.nanoTime() & 0xffff);
         byte[] query = buildDnsQuery(host, type, id);
@@ -320,13 +350,27 @@ public final class NextDnsHttpProxy implements Closeable {
         try {
             try (OutputStream out = connection.getOutputStream()) {
                 out.write(query);
+            } catch (IOException error) {
+                throw new DnsTransportException("Could not connect to NextDNS DoH", error);
             }
-            int code = connection.getResponseCode();
+
+            final int code;
+            try {
+                code = connection.getResponseCode();
+            } catch (IOException error) {
+                throw new DnsTransportException("No response from NextDNS DoH", error);
+            }
+            // A configuration/authentication response must not silently fall back to system DNS.
             if (code != 200) throw new IOException("NextDNS DoH returned HTTP " + code);
-            byte[] response;
+
+            final byte[] response;
             try (InputStream in = connection.getInputStream()) {
                 response = readAll(in, 65535);
+            } catch (IOException error) {
+                throw new DnsTransportException("Could not read NextDNS DoH response", error);
             }
+            // Valid NXDOMAIN / blocked / SERVFAIL DNS answers remain authoritative
+            // and are not replaced with the system resolver.
             return parseDnsAnswer(response, id);
         } finally {
             connection.disconnect();
