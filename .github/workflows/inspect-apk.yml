@@ -274,15 +274,41 @@ jobs:
               }
 
               document.querySelectorAll('video').forEach(watchVideo);
-              new MutationObserver(function (records) {
-                records.forEach(function (record) {
-                  record.addedNodes.forEach(function (node) {
-                    if (!node || node.nodeType !== 1) return;
-                    if (node.tagName === 'VIDEO') watchVideo(node);
-                    if (node.querySelectorAll) node.querySelectorAll('video').forEach(watchVideo);
+
+              // Observe only YouTube's player subtree during normal playback.
+              // A short-lived document observer is used solely until the player root exists.
+              function attachPlayerObserver(root) {
+                if (!root || root.__ytcarVideoObserverAttached) return;
+                root.__ytcarVideoObserverAttached = true;
+                new MutationObserver(function (records) {
+                  records.forEach(function (record) {
+                    record.addedNodes.forEach(function (node) {
+                      if (!node || node.nodeType !== 1) return;
+                      if (node.tagName === 'VIDEO') watchVideo(node);
+                      if (node.querySelectorAll) node.querySelectorAll('video').forEach(watchVideo);
+                    });
                   });
+                }).observe(root, {childList: true, subtree: true});
+              }
+
+              var existingPlayerRoot = document.querySelector('#movie_player') ||
+                                       document.querySelector('ytd-player');
+              if (existingPlayerRoot) {
+                attachPlayerObserver(existingPlayerRoot);
+              } else {
+                var rootDiscoveryObserver = new MutationObserver(function () {
+                  var root = document.querySelector('#movie_player') ||
+                             document.querySelector('ytd-player');
+                  if (!root) return;
+                  rootDiscoveryObserver.disconnect();
+                  attachPlayerObserver(root);
                 });
-              }).observe(document.documentElement, {childList: true, subtree: true});
+                rootDiscoveryObserver.observe(document.documentElement,
+                  {childList: true, subtree: true});
+                window.setTimeout(function () {
+                  if (rootDiscoveryObserver) rootDiscoveryObserver.disconnect();
+                }, 15000);
+              }
 
               [
                 'yt-navigate-finish',
