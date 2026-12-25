@@ -123,6 +123,15 @@ require(webkit_jar.exists() and webkit_jar.stat().st_size > 10000,
 require(annotation_jar.exists() and annotation_jar.stat().st_size > 10000,
         "AndroidX annotation classes missing or incomplete")
 
+# The pre-DNS YTCar APK already bundles AndroidX WebKit. Compile against the matching
+# Maven API jar, but do not package a second copy of androidx.webkit into classes4.dex.
+webkit_roots = sorted(DECODED.glob("smali*"))
+require(any((root / "androidx/webkit/ProxyController.smali").exists() for root in webkit_roots),
+        "Base APK does not contain AndroidX ProxyController")
+require(any((root / "androidx/webkit/ProxyConfig$Builder.smali").exists() for root in webkit_roots),
+        "Base APK does not contain AndroidX ProxyConfig.Builder")
+
+
 javac = Path(os.environ.get("JAVA_HOME", "")) / "bin/javac"
 d8 = build_tools / "d8"
 require(javac.exists(), "javac not found")
@@ -156,7 +165,7 @@ require(class_files, "No DNS proxy class files were generated")
 subprocess.run([
     str(d8), "--min-api", "28", "--lib", str(android_jar),
     "--output", str(dex_dir),
-    *class_files, str(webkit_jar), str(annotation_jar)
+    *class_files
 ], check=True)
 
 generated_dex = dex_dir / "classes.dex"
@@ -184,7 +193,7 @@ for node in check_manifest.findall("uses-permission"):
 
 require(method_name in main_activity.read_text(encoding="utf-8"),
         "MainActivity DNS settings click handler missing")
-require(target_dex.stat().st_size > 100000,
+require(target_dex.stat().st_size > 20000,
         "New DEX unexpectedly small; AndroidX WebKit may not have been packaged")
 
 print("NextDNS WebView proxy integration prepared:")
