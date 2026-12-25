@@ -473,7 +473,7 @@ public final class NextDnsHttpProxy implements Closeable {
 
     private static boolean isIpLiteral(String host) {
         if (host.indexOf(':') >= 0) return true;
-        return host.matches("[0-9]{1,3}(\\\\.[0-9]{1,3}){3}");
+        return host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}");
     }
 
     private static String stripBrackets(String host) {
@@ -524,7 +524,7 @@ public final class NextDnsHttpProxy implements Closeable {
             String path = relative.getRawPath();
             if (path == null || path.isEmpty()) path = "/";
             return new URI("http", null, authority.host, authority.port,
-                    path, relative.getRawQuery(), null);
+                    path, relative.getQuery(), null);
         } catch (Exception ignored) {
             return null;
         }
