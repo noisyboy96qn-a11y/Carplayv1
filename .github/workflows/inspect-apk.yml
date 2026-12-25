@@ -284,7 +284,7 @@ jobs:
               var titleTrimmedNodes = [];
 
               function normalizedTitleText(value) {
-                return (value || '').replace(/\\s+/g, ' ')
+                return (value || '').replace(/\s+/g, ' ')
                   .replace(/\s+-\s+YouTube$/i, '').trim().toLowerCase();
               }
 
