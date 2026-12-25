@@ -629,6 +629,10 @@ public final class NextDnsHttpProxy implements Closeable {
 
     private static void relayBidirectional(Socket client, InputStream clientIn,
                                            OutputStream clientOut, Socket remote) throws IOException {
+        // CONNECT tunnels can carry long-lived TLS/HTTP2/WebSocket sessions.
+        // Do not impose the short header-read timeout on the tunnel itself.
+        client.setSoTimeout(0);
+        remote.setSoTimeout(0);
         InputStream remoteIn = remote.getInputStream();
         OutputStream remoteOut = remote.getOutputStream();
 
