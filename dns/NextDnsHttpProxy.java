@@ -22,6 +22,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -42,7 +47,10 @@ public final class NextDnsHttpProxy implements Closeable {
     private final String configId;
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Map<String, CacheEntry> dnsCache = new ConcurrentHashMap<>();
+    private final Map<String, FutureTask<List<InetAddress>>> inFlightDns = new ConcurrentHashMap<>();
     private final ExecutorService clients = Executors.newCachedThreadPool();
+    private final ExecutorService dnsQueries = Executors.newFixedThreadPool(4);
+
     private ServerSocket serverSocket;
     private Thread acceptThread;
 
@@ -316,43 +324,140 @@ public final class NextDnsHttpProxy implements Closeable {
             }
         }
 
-        CacheEntry cached = dnsCache.get(normalized);
         long now = System.currentTimeMillis();
+        CacheEntry cached = dnsCache.get(normalized);
         if (cached != null && cached.expiresAt > now) {
-            if (cached.addresses.isEmpty()) throw new IOException("DNS name not found");
+            if (cached.addresses.isEmpty()) {
+                throw new DnsPolicyException("Cached NextDNS negative answer for " + normalized);
+            }
             return cached.addresses;
         }
+        if (cached != null) dnsCache.remove(normalized, cached);
 
-        DnsAnswer a;
-        DnsAnswer aaaa;
-        try {
-            a = queryDns(normalized, 1);
-            aaaa = queryDns(normalized, 28);
-        } catch (DnsTransportException unavailable) {
-            return resolveWithSystemDns(normalized, now);
-        } catch (DnsServerException temporaryServerFailure) {
-            return resolveWithSystemDns(normalized, now);
-        } catch (DnsPolicyException blocked) {
-            throw blocked;
+        // Coalesce simultaneous requests for the same hostname. A YouTube page can
+        // create many parallel connections to one CDN host; only the first should query DoH.
+        FutureTask<List<InetAddress>> candidate =
+                new FutureTask<>(() -> resolveUncached(normalized, depth, now));
+        FutureTask<List<InetAddress>> task = inFlightDns.putIfAbsent(normalized, candidate);
+        if (task == null) {
+            task = candidate;
+            task.run();
         }
-        List<InetAddress> addresses = new ArrayList<>();
-        addresses.addAll(a.addresses);
-        addresses.addAll(aaaa.addresses);
 
-        long ttl = Math.min(a.ttl, aaaa.ttl);
+        try {
+            return task.get(DOH_TIMEOUT_MS + 5000L, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException error) {
+            task.cancel(true);
+            throw new DnsTransportException("Timed out resolving " + normalized, error);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IOException("DNS lookup interrupted", error);
+        } catch (ExecutionException error) {
+            Throwable cause = error.getCause();
+            if (cause instanceof DnsPolicyException) throw (DnsPolicyException) cause;
+            if (cause instanceof IOException) throw (IOException) cause;
+            throw new IOException("DNS lookup failed for " + normalized, cause);
+        } finally {
+            if (task.isDone()) inFlightDns.remove(normalized, task);
+        }
+    }
+
+    private List<InetAddress> resolveUncached(String normalized, int depth, long now) throws IOException {
+        Future<DnsAnswer> aFuture = dnsQueries.submit(() -> queryDns(normalized, 1));
+        Future<DnsAnswer> aaaaFuture = dnsQueries.submit(() -> queryDns(normalized, 28));
+
+        DnsAnswer a = null;
+        DnsAnswer aaaa = null;
+        IOException aError = null;
+        IOException aaaaError = null;
+
+        try {
+            a = aFuture.get(DOH_TIMEOUT_MS + 2000L, TimeUnit.MILLISECONDS);
+        } catch (Exception error) {
+            aError = unwrapDnsError("A", error);
+            aFuture.cancel(true);
+        }
+        try {
+            aaaa = aaaaFuture.get(DOH_TIMEOUT_MS + 2000L, TimeUnit.MILLISECONDS);
+        } catch (Exception error) {
+            aaaaError = unwrapDnsError("AAAA", error);
+            aaaaFuture.cancel(true);
+        }
+
+        if (aError instanceof DnsPolicyException || aaaaError instanceof DnsPolicyException) {
+            dnsCache.put(normalized, new CacheEntry(Collections.emptyList(), now + 60000L));
+            throw new DnsPolicyException("NextDNS denied " + normalized);
+        }
+
+        // A valid answer from either family is enough to continue. If both DoH
+        // requests failed at the transport/server level, retain the connectivity fallback.
+        if (a == null && aaaa == null) {
+            if (aError instanceof DnsTransportException || aError instanceof DnsServerException
+                    || aaaaError instanceof DnsTransportException || aaaaError instanceof DnsServerException) {
+                return resolveWithSystemDns(normalized, now);
+            }
+            throw aError != null ? aError : (aaaaError != null ? aaaaError
+                    : new IOException("NextDNS returned no DNS answers"));
+        }
+
+        List<InetAddress> addresses = new ArrayList<>();
+        if (a != null) addresses.addAll(a.addresses);
+        if (aaaa != null) addresses.addAll(aaaa.addresses);
+
+        long ttl;
+        if (a != null && aaaa != null) ttl = Math.min(a.ttl, aaaa.ttl);
+        else ttl = a != null ? a.ttl : aaaa.ttl;
         ttl = Math.max(15, Math.min(ttl, 3600));
 
         if (addresses.isEmpty()) {
-            dnsCache.put(normalized, new CacheEntry(Collections.emptyList(), now + 15000));
-            String alias = !a.aliases.isEmpty() ? a.aliases.get(0)
-                    : (!aaaa.aliases.isEmpty() ? aaaa.aliases.get(0) : null);
-            if (alias != null && !alias.equalsIgnoreCase(normalized)) return resolve(alias, depth + 1);
+            String alias = a != null && !a.aliases.isEmpty() ? a.aliases.get(0)
+                    : (aaaa != null && !aaaa.aliases.isEmpty() ? aaaa.aliases.get(0) : null);
+            if (alias != null && !alias.equalsIgnoreCase(normalized)) {
+                List<InetAddress> result = resolve(alias, depth + 1);
+                dnsCache.put(normalized, new CacheEntry(result, now + ttl * 1000L));
+                return result;
+            }
+
+            if (aError != null || aaaaError != null) {
+                return resolveWithSystemDns(normalized, now);
+            }
+
+            dnsCache.put(normalized, new CacheEntry(Collections.emptyList(), now + 15000L));
             throw new IOException("NextDNS returned no A/AAAA records for " + normalized);
+        }
+
+        // Treat the common all-zero sink addresses used by DNS block pages as a policy
+        // denial so the DIRECT fallback cannot silently undo the user's NextDNS block.
+        for (InetAddress address : addresses) {
+            byte[] raw = address.getAddress();
+            boolean allZero = true;
+            for (byte value : raw) if (value != 0) { allZero = false; break; }
+            if (allZero) {
+                dnsCache.put(normalized, new CacheEntry(Collections.emptyList(), now + 60000L));
+                throw new DnsPolicyException("NextDNS returned a null sink address for " + normalized);
+            }
         }
 
         List<InetAddress> immutable = Collections.unmodifiableList(new ArrayList<>(addresses));
         dnsCache.put(normalized, new CacheEntry(immutable, now + ttl * 1000L));
         return immutable;
+    }
+
+    private static IOException unwrapDnsError(String recordType, Exception error) {
+        if (error instanceof ExecutionException) {
+            Throwable cause = error.getCause();
+            if (cause instanceof IOException) return (IOException) cause;
+            return new IOException("NextDNS " + recordType + " query failed", cause);
+        }
+        if (error instanceof TimeoutException) {
+            return new DnsTransportException("NextDNS " + recordType + " query timed out", error);
+        }
+        if (error instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+            return new IOException("NextDNS " + recordType + " query interrupted", error);
+        }
+        if (error instanceof IOException) return (IOException) error;
+        return new IOException("NextDNS " + recordType + " query failed", error);
     }
 
     private List<InetAddress> resolveWithSystemDns(String host, long now) throws IOException {
@@ -384,8 +489,10 @@ public final class NextDnsHttpProxy implements Closeable {
         connection.setInstanceFollowRedirects(false);
         connection.setRequestProperty("Content-Type", "application/dns-message");
         connection.setRequestProperty("Accept", "application/dns-message");
+        connection.setRequestProperty("Connection", "keep-alive");
         connection.setFixedLengthStreamingMode(query.length);
 
+        boolean responseFullyConsumed = false;
         try {
             try (OutputStream out = connection.getOutputStream()) {
                 out.write(query);
@@ -409,14 +516,16 @@ public final class NextDnsHttpProxy implements Closeable {
             final byte[] response;
             try (InputStream in = connection.getInputStream()) {
                 response = readAll(in, 65535);
+                responseFullyConsumed = true;
             } catch (IOException error) {
                 throw new DnsTransportException("Could not read NextDNS DoH response", error);
             }
-            // Valid NXDOMAIN / blocked / SERVFAIL DNS answers remain authoritative
-            // and are not replaced with the system resolver.
+            // Consume the full response and close the stream so the platform can reuse
+            // the underlying TLS connection from its HTTP keep-alive pool.
             return parseDnsAnswer(response, id);
         } finally {
-            connection.disconnect();
+            // disconnect() on success prevents reuse of the connection pool.
+            if (!responseFullyConsumed) connection.disconnect();
         }
     }
 
@@ -783,6 +892,9 @@ public final class NextDnsHttpProxy implements Closeable {
         if (!closed.compareAndSet(false, true)) return;
         try { if (serverSocket != null) serverSocket.close(); } catch (IOException ignored) {}
         clients.shutdownNow();
+        dnsQueries.shutdownNow();
+        inFlightDns.values().forEach(task -> task.cancel(true));
+        inFlightDns.clear();
         if (acceptThread != null) acceptThread.interrupt();
     }
 }
