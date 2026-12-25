@@ -8,13 +8,19 @@ import androidx.webkit.WebViewFeature;
 
 import java.io.IOException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class DnsProxyManager {
     public interface Callback {
         void onComplete(boolean success, String message);
     }
 
-    private static final Executor DIRECT_EXECUTOR = Runnable::run;
+    private static final ExecutorService CALLBACK_EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "YTCar-ProxyController-Callback");
+        thread.setDaemon(true);
+        return thread;
+    });
     private static final Object LOCK = new Object();
 
     private static NextDnsHttpProxy activeProxy;
@@ -91,7 +97,7 @@ public final class DnsProxyManager {
                     .removeImplicitRules()
                     .build();
 
-            ProxyController.getInstance().setProxyOverride(config, DIRECT_EXECUTOR, () -> {
+            ProxyController.getInstance().setProxyOverride(config, CALLBACK_EXECUTOR, () -> {
                 NextDnsHttpProxy previous = null;
                 boolean keep;
                 synchronized (LOCK) {
@@ -133,12 +139,13 @@ public final class DnsProxyManager {
         }
 
         try {
-            ProxyController.getInstance().clearProxyOverride(DIRECT_EXECUTOR, () -> {
+            ProxyController.getInstance().clearProxyOverride(CALLBACK_EXECUTOR, () -> {
+                boolean current;
                 synchronized (LOCK) {
-                    if (requestGeneration != generation) return;
+                    current = requestGeneration == generation;
                 }
                 if (previous != null) previous.close();
-                complete(callback, true, "DNS tùy chỉnh đã được tắt.");
+                if (current) complete(callback, true, "DNS tùy chỉnh đã được tắt.");
             });
         } catch (Throwable error) {
             if (previous != null) previous.close();
