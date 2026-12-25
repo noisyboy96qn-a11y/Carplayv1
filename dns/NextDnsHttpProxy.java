@@ -256,19 +256,43 @@ public final class NextDnsHttpProxy implements Closeable {
     }
 
     private Socket connect(String host, int port) {
+        List<InetAddress> nextDnsAddresses = Collections.emptyList();
         try {
-            List<InetAddress> addresses = resolve(host, 0);
-            for (InetAddress address : addresses) {
-                Socket socket = new Socket();
-                try {
-                    socket.setTcpNoDelay(true);
-                    socket.connect(new InetSocketAddress(address, port), CONNECT_TIMEOUT_MS);
-                    return socket;
-                } catch (IOException error) {
-                    try { socket.close(); } catch (IOException ignored) {}
-                }
-            }
+            nextDnsAddresses = resolve(host, 0);
         } catch (Exception ignored) {
+            // DNS policy denials are kept as failures by resolve(); do not blindly bypass them.
+            return null;
+        }
+
+        Socket connected = connectAddresses(nextDnsAddresses, port);
+        if (connected != null) return connected;
+
+        // Some networks return unusable/filtered IPs for a host. Only after all
+        // NextDNS-provided IPs fail to establish a TCP connection do we try the
+        // system resolver as a connectivity fallback.
+        if (!isIpLiteral(stripBrackets(host))) {
+            try {
+                InetAddress[] systemAddresses = InetAddress.getAllByName(host);
+                List<InetAddress> fallback = new ArrayList<>();
+                Collections.addAll(fallback, systemAddresses);
+                connected = connectAddresses(fallback, port);
+                if (connected != null) return connected;
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    private Socket connectAddresses(List<InetAddress> addresses, int port) {
+        for (InetAddress address : addresses) {
+            Socket socket = new Socket();
+            try {
+                socket.setTcpNoDelay(true);
+                socket.connect(new InetSocketAddress(address, port), CONNECT_TIMEOUT_MS);
+                return socket;
+            } catch (IOException error) {
+                try { socket.close(); } catch (IOException ignored) {}
+            }
         }
         return null;
     }
