@@ -205,7 +205,7 @@ public final class NextDnsHttpProxy implements Closeable {
                 boolean hasExpect = hasHeaderPrefix(headers, "expect:");
                 for (String header : headers) {
                     String lower = header.toLowerCase(Locale.ROOT);
-                    if (lower.startsWith("proxy-connection:") || lower.startsWith("proxy-authorization:")) continue;
+                    if (lower.startsWith("proxy-connection:") || lower.startsWith("proxy-authorization:") || lower.startsWith("expect:")) continue;
                     if (!websocketUpgrade && lower.startsWith("connection:")) continue;
                     upstreamOut.write((header + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
                 }
@@ -521,7 +521,7 @@ public final class NextDnsHttpProxy implements Closeable {
             HostPort authority = parseAuthority(hostHeader, 80);
             if (authority == null) return null;
             URI relative = new URI(target);
-            String path = relative.getRawPath();
+            String path = relative.getPath();
             if (path == null || path.isEmpty()) path = "/";
             return new URI("http", null, authority.host, authority.port,
                     path, relative.getQuery(), null);
