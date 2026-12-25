@@ -26,6 +26,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -50,6 +51,7 @@ public final class NextDnsHttpProxy implements Closeable {
     private final Map<String, FutureTask<List<InetAddress>>> inFlightDns = new ConcurrentHashMap<>();
     private final ExecutorService clients = Executors.newCachedThreadPool();
     private final ExecutorService dnsQueries = Executors.newFixedThreadPool(8);
+    private final ExecutorService upstreamConnectors = Executors.newCachedThreadPool();
 
     private ServerSocket serverSocket;
     private Thread acceptThread;
@@ -299,17 +301,66 @@ public final class NextDnsHttpProxy implements Closeable {
     }
 
     private Socket connectAddresses(List<InetAddress> addresses, int port) {
-        for (InetAddress address : addresses) {
-            Socket socket = new Socket();
+        if (addresses == null || addresses.isEmpty()) return null;
+
+        // Race a small set of A/AAAA results (Happy Eyeballs style) rather than
+        // waiting up to 12 seconds for every unusable CDN address in sequence.
+        final Object lock = new Object();
+        final boolean[] accepting = new boolean[] {true};
+        final Socket[] winner = new Socket[1];
+        List<Future<?>> attempts = new ArrayList<>();
+        int candidateCount = Math.min(4, addresses.size());
+
+        for (int i = 0; i < candidateCount; i++) {
+            final InetAddress address = addresses.get(i);
+            attempts.add(upstreamConnectors.submit(() -> {
+                Socket socket = new Socket();
+                try {
+                    socket.setTcpNoDelay(true);
+                    socket.connect(new InetSocketAddress(address, port), 5000);
+                    boolean keep;
+                    synchronized (lock) {
+                        keep = accepting[0] && winner[0] == null;
+                        if (keep) winner[0] = socket;
+                    }
+                    if (!keep) {
+                        try { socket.close(); } catch (IOException ignored) {}
+                    }
+                } catch (IOException error) {
+                    try { socket.close(); } catch (IOException ignored) {}
+                }
+            }));
+        }
+
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(5200);
+        Socket connected;
+        while (true) {
+            synchronized (lock) {
+                if (winner[0] != null) {
+                    accepting[0] = false;
+                    connected = winner[0];
+                    break;
+                }
+                if (System.nanoTime() >= deadline) {
+                    accepting[0] = false;
+                    connected = winner[0];
+                    break;
+                }
+            }
             try {
-                socket.setTcpNoDelay(true);
-                socket.connect(new InetSocketAddress(address, port), CONNECT_TIMEOUT_MS);
-                return socket;
-            } catch (IOException error) {
-                try { socket.close(); } catch (IOException ignored) {}
+                Thread.sleep(20);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                synchronized (lock) {
+                    accepting[0] = false;
+                    connected = winner[0];
+                }
+                break;
             }
         }
-        return null;
+
+        for (Future<?> attempt : attempts) attempt.cancel(true);
+        return connected;
     }
 
     private List<InetAddress> resolve(String host, int depth) throws IOException {
@@ -893,6 +944,7 @@ public final class NextDnsHttpProxy implements Closeable {
         try { if (serverSocket != null) serverSocket.close(); } catch (IOException ignored) {}
         clients.shutdownNow();
         dnsQueries.shutdownNow();
+        upstreamConnectors.shutdownNow();
         inFlightDns.values().forEach(task -> task.cancel(true));
         inFlightDns.clear();
         if (acceptThread != null) acceptThread.interrupt();
