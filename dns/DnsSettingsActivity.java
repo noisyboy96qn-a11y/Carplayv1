@@ -12,7 +12,6 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.text.InputType;
 import android.view.Gravity;
-import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -108,48 +107,6 @@ public final class DnsSettingsActivity extends Activity {
         LinearLayout.LayoutParams statusParams = matchWrap();
         statusParams.topMargin = dp(12);
         inputCard.addView(status, statusParams);
-
-        // Preserve the previously requested one-tap app exit control as a separate action.
-        LinearLayout exitCard = new LinearLayout(this);
-        exitCard.setOrientation(LinearLayout.HORIZONTAL);
-        exitCard.setGravity(Gravity.CENTER_VERTICAL);
-        exitCard.setPadding(dp(17), dp(14), dp(17), dp(14));
-        exitCard.setBackground(rounded(CARD, 18));
-        LinearLayout.LayoutParams exitParams = matchWrap();
-        exitParams.topMargin = dp(16);
-        page.addView(exitCard, exitParams);
-
-        PowerIcon powerIcon = new PowerIcon(this);
-        exitCard.addView(powerIcon, new LinearLayout.LayoutParams(dp(54), dp(54)));
-
-        LinearLayout exitText = new LinearLayout(this);
-        exitText.setOrientation(LinearLayout.VERTICAL);
-        exitText.setPadding(dp(15), 0, 0, 0);
-        exitCard.addView(exitText, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView exitTitle = new TextView(this);
-        exitTitle.setText("Thoát ứng dụng");
-        exitTitle.setTextSize(sp(), 16);
-        exitTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        exitTitle.setTextColor(WHITE);
-        exitText.addView(exitTitle, matchWrap());
-
-        TextView exitHint = new TextView(this);
-        exitHint.setText("Đóng YTCar");
-        exitHint.setTextSize(sp(), 12);
-        exitHint.setTextColor(MUTED);
-        LinearLayout.LayoutParams exitHintParams = matchWrap();
-        exitHintParams.topMargin = dp(4);
-        exitText.addView(exitHint, exitHintParams);
-
-        exitCard.setClickable(true);
-        exitCard.setFocusable(true);
-        exitCard.setContentDescription("Thoát ứng dụng YTCar");
-        exitCard.setOnClickListener(v -> {
-            handler.removeCallbacks(applyEditedValue);
-            finishAndRemoveTask();
-        });
 
         setContentView(scroll);
         setTitle("DNS riêng");
@@ -251,32 +208,5 @@ public final class DnsSettingsActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
     }
 
-    private final class PowerIcon extends View {
-        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
 
-        PowerIcon(Activity context) {
-            super(context);
-        }
-
-        @Override protected void onDraw(android.graphics.Canvas canvas) {
-            super.onDraw(canvas);
-            float cx = getWidth() / 2f;
-            float cy = getHeight() / 2f;
-            float radius = Math.min(getWidth(), getHeight()) * 0.47f;
-
-            paint.setStyle(android.graphics.Paint.Style.FILL);
-            paint.setColor(Color.BLACK);
-            canvas.drawCircle(cx, cy, radius, paint);
-
-            paint.setStyle(android.graphics.Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(4));
-            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
-            paint.setColor(Color.WHITE);
-            android.graphics.RectF arc = new android.graphics.RectF(
-                    cx - radius * 0.53f, cy - radius * 0.53f,
-                    cx + radius * 0.53f, cy + radius * 0.53f);
-            canvas.drawArc(arc, 135f, 270f, false, paint);
-            canvas.drawLine(cx, cy - radius * 0.72f, cx, cy - radius * 0.1f, paint);
-        }
-    }
 }
