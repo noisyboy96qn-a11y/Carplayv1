@@ -67,6 +67,12 @@ public final class NextDnsHttpProxy implements Closeable {
         }
     }
 
+    private static final class DnsPolicyException extends IOException {
+        DnsPolicyException(String message) {
+            super(message);
+        }
+    }
+
     private static final class DnsAnswer {
         final List<InetAddress> addresses = new ArrayList<>();
         final List<String> aliases = new ArrayList<>();
@@ -170,9 +176,16 @@ public final class NextDnsHttpProxy implements Closeable {
                     writeError(output, 400, "Invalid CONNECT target");
                     return;
                 }
-                Socket upstream = connect(authority.host, authority.port);
+                Socket upstream;
+                try {
+                    upstream = connect(authority.host, authority.port);
+                } catch (DnsPolicyException blocked) {
+                    writeError(output, 403, "Blocked by NextDNS");
+                    return;
+                }
                 if (upstream == null) {
-                    writeError(output, 502, "DNS or upstream connection failed");
+                    // Intentionally close without an HTTP response. ProxyConfig has
+                    // an addDirect() fallback rule for unavailable proxy connections.
                     return;
                 }
                 try (Socket remote = upstream) {
@@ -196,9 +209,15 @@ public final class NextDnsHttpProxy implements Closeable {
             }
             String host = uri.getHost();
             int port = uri.getPort() > 0 ? uri.getPort() : 80;
-            Socket upstream = connect(host, port);
+            Socket upstream;
+            try {
+                upstream = connect(host, port);
+            } catch (DnsPolicyException blocked) {
+                writeError(output, 403, "Blocked by NextDNS");
+                return;
+            }
             if (upstream == null) {
-                writeError(output, 502, "DNS or upstream connection failed");
+                // Let the next DIRECT rule restore ordinary WebView connectivity.
                 return;
             }
 
@@ -255,32 +274,20 @@ public final class NextDnsHttpProxy implements Closeable {
         }
     }
 
-    private Socket connect(String host, int port) {
-        List<InetAddress> nextDnsAddresses = Collections.emptyList();
+    private Socket connect(String host, int port) throws DnsPolicyException {
+        List<InetAddress> nextDnsAddresses;
         try {
             nextDnsAddresses = resolve(host, 0);
-        } catch (Exception ignored) {
-            // DNS policy denials are kept as failures by resolve(); do not blindly bypass them.
+        } catch (DnsPolicyException blocked) {
+            throw blocked;
+        } catch (Exception unavailable) {
             return null;
         }
 
-        Socket connected = connectAddresses(nextDnsAddresses, port);
-        if (connected != null) return connected;
-
-        // Some networks return unusable/filtered IPs for a host. Only after all
-        // NextDNS-provided IPs fail to establish a TCP connection do we try the
-        // system resolver as a connectivity fallback.
-        if (!isIpLiteral(stripBrackets(host))) {
-            try {
-                InetAddress[] systemAddresses = InetAddress.getAllByName(host);
-                List<InetAddress> fallback = new ArrayList<>();
-                Collections.addAll(fallback, systemAddresses);
-                connected = connectAddresses(fallback, port);
-                if (connected != null) return connected;
-            } catch (Exception ignored) {
-            }
-        }
-        return null;
+        // Do not silently replace a valid NextDNS answer with a system-DNS answer.
+        // If the resulting upstream is unreachable, closing the proxy socket allows
+        // Chromium's configured addDirect() rule to recover normal connectivity.
+        return connectAddresses(nextDnsAddresses, port);
     }
 
     private Socket connectAddresses(List<InetAddress> addresses, int port) {
@@ -322,12 +329,11 @@ public final class NextDnsHttpProxy implements Closeable {
             a = queryDns(normalized, 1);
             aaaa = queryDns(normalized, 28);
         } catch (DnsTransportException unavailable) {
-            // Keep WebView usable if the DoH endpoint cannot be reached at all.
-            // Valid DNS block/deny responses are parsed separately and never reach this fallback.
             return resolveWithSystemDns(normalized, now);
         } catch (DnsServerException temporaryServerFailure) {
-            // SERVFAIL is a transient resolver failure, not a policy block.
             return resolveWithSystemDns(normalized, now);
+        } catch (DnsPolicyException blocked) {
+            throw blocked;
         }
         List<InetAddress> addresses = new ArrayList<>();
         addresses.addAll(a.addresses);
@@ -443,7 +449,10 @@ public final class NextDnsHttpProxy implements Closeable {
         if ((flags & 0x8000) == 0) throw new IOException("Not a DNS response");
         int rcode = flags & 0x000f;
         if (rcode == 2) throw new DnsServerException("NextDNS returned SERVFAIL");
-        if (rcode != 0) throw new IOException("DNS response error " + rcode);
+        if (rcode == 3 || rcode == 5) {
+            throw new DnsPolicyException("NextDNS denied or did not resolve this hostname");
+        }
+        if (rcode != 0) throw new DnsServerException("NextDNS DNS response error " + rcode);
 
         int questions = readU16(message, 4);
         int answers = readU16(message, 6);
