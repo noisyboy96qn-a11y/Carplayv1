@@ -706,7 +706,12 @@ public final class NextDnsHttpProxy implements Closeable {
     private static void copyUntilEof(InputStream in, OutputStream out) throws IOException {
         byte[] buffer = new byte[16384];
         int count;
-        while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+        while ((count = in.read(buffer)) != -1) {
+            out.write(buffer, 0, count);
+            // Flush each tunnel chunk: CONNECT stays open for the life of TLS/HTTP2,
+            // so waiting for EOF would otherwise buffer the first TLS response forever.
+            out.flush();
+        }
     }
 
     private static void relayBidirectional(Socket client, InputStream clientIn,
