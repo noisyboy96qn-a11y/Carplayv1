@@ -106,6 +106,12 @@ public final class NextDnsHttpProxy implements Closeable {
         }
     }
 
+    private static final class ProxyOverloadedException extends IOException {
+        ProxyOverloadedException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
     private static final class DnsAnswer {
         final List<InetAddress> addresses = new ArrayList<>();
         final List<String> aliases = new ArrayList<>();
@@ -162,7 +168,15 @@ public final class NextDnsHttpProxy implements Closeable {
                 try {
                     clients.execute(() -> handleClient(client));
                 } catch (RejectedExecutionException overloaded) {
-                    try { client.close(); } catch (IOException ignored) {}
+                    // Closing the socket would activate addDirect() and bypass NextDNS.
+                    try {
+                        BufferedOutputStream rejectedOutput =
+                                new BufferedOutputStream(client.getOutputStream());
+                        writeError(rejectedOutput, 503, "NextDNS proxy is busy");
+                    } catch (IOException ignored) {
+                    } finally {
+                        try { client.close(); } catch (IOException ignored) {}
+                    }
                 }
             } catch (IOException error) {
                 if (!closed.get()) {
@@ -221,6 +235,9 @@ public final class NextDnsHttpProxy implements Closeable {
                 } catch (DnsPolicyException blocked) {
                     writeError(output, 403, "Blocked by NextDNS");
                     return;
+                } catch (ProxyOverloadedException overloaded) {
+                    writeError(output, 503, "NextDNS proxy is busy");
+                    return;
                 }
                 if (upstream == null) {
                     // Intentionally close without an HTTP response. ProxyConfig has
@@ -253,6 +270,9 @@ public final class NextDnsHttpProxy implements Closeable {
                 upstream = connect(host, port);
             } catch (DnsPolicyException blocked) {
                 writeError(output, 403, "Blocked by NextDNS");
+                return;
+            } catch (ProxyOverloadedException overloaded) {
+                writeError(output, 503, "NextDNS proxy is busy");
                 return;
             }
             if (upstream == null) {
@@ -313,7 +333,7 @@ public final class NextDnsHttpProxy implements Closeable {
         }
     }
 
-    private Socket connect(String host, int port) throws DnsPolicyException {
+    private Socket connect(String host, int port) throws DnsPolicyException, ProxyOverloadedException {
         List<InetAddress> nextDnsAddresses;
         try {
             nextDnsAddresses = resolve(host, 0);
@@ -329,7 +349,7 @@ public final class NextDnsHttpProxy implements Closeable {
         return connectAddresses(nextDnsAddresses, port);
     }
 
-    private Socket connectAddresses(List<InetAddress> addresses, int port) {
+    private Socket connectAddresses(List<InetAddress> addresses, int port) throws ProxyOverloadedException {
         if (addresses == null || addresses.isEmpty()) return null;
 
         // Race a small set of A/AAAA results (Happy Eyeballs style) rather than
@@ -342,23 +362,32 @@ public final class NextDnsHttpProxy implements Closeable {
 
         for (int i = 0; i < candidateCount; i++) {
             final InetAddress address = addresses.get(i);
-            attempts.add(upstreamConnectors.submit(() -> {
-                Socket socket = new Socket();
-                try {
-                    socket.setTcpNoDelay(true);
-                    socket.connect(new InetSocketAddress(address, port), 5000);
-                    boolean keep;
-                    synchronized (lock) {
-                        keep = accepting[0] && winner[0] == null;
-                        if (keep) winner[0] = socket;
-                    }
-                    if (!keep) {
+            try {
+                attempts.add(upstreamConnectors.submit(() -> {
+                    Socket socket = new Socket();
+                    try {
+                        socket.setTcpNoDelay(true);
+                        socket.connect(new InetSocketAddress(address, port), 5000);
+                        boolean keep;
+                        synchronized (lock) {
+                            keep = accepting[0] && winner[0] == null;
+                            if (keep) winner[0] = socket;
+                        }
+                        if (!keep) {
+                            try { socket.close(); } catch (IOException ignored) {}
+                        }
+                    } catch (IOException error) {
                         try { socket.close(); } catch (IOException ignored) {}
                     }
-                } catch (IOException error) {
-                    try { socket.close(); } catch (IOException ignored) {}
+                }));
+            } catch (RejectedExecutionException overloaded) {
+                synchronized (lock) {
+                    accepting[0] = false;
                 }
-            }));
+                for (Future<?> attempt : attempts) attempt.cancel(true);
+                throw new ProxyOverloadedException(
+                        "NextDNS proxy reached its upstream connection limit", overloaded);
+            }
         }
 
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(5200);
