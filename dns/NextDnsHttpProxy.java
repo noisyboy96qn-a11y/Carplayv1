@@ -61,6 +61,12 @@ public final class NextDnsHttpProxy implements Closeable {
         }
     }
 
+    private static final class DnsServerException extends IOException {
+        DnsServerException(String message) {
+            super(message);
+        }
+    }
+
     private static final class DnsAnswer {
         final List<InetAddress> addresses = new ArrayList<>();
         final List<String> aliases = new ArrayList<>();
@@ -295,6 +301,9 @@ public final class NextDnsHttpProxy implements Closeable {
             // Keep WebView usable if the DoH endpoint cannot be reached at all.
             // Valid DNS block/deny responses are parsed separately and never reach this fallback.
             return resolveWithSystemDns(normalized, now);
+        } catch (DnsServerException temporaryServerFailure) {
+            // SERVFAIL is a transient resolver failure, not a policy block.
+            return resolveWithSystemDns(normalized, now);
         }
         List<InetAddress> addresses = new ArrayList<>();
         addresses.addAll(a.addresses);
@@ -360,7 +369,11 @@ public final class NextDnsHttpProxy implements Closeable {
             } catch (IOException error) {
                 throw new DnsTransportException("No response from NextDNS DoH", error);
             }
-            // A configuration/authentication response must not silently fall back to system DNS.
+            // Transient upstream/rate-limit responses may use the system resolver.
+            if (code == 429 || code >= 500) {
+                throw new DnsTransportException("NextDNS DoH temporarily returned HTTP " + code, null);
+            }
+            // Configuration/authentication errors do not silently bypass NextDNS.
             if (code != 200) throw new IOException("NextDNS DoH returned HTTP " + code);
 
             final byte[] response;
@@ -405,6 +418,7 @@ public final class NextDnsHttpProxy implements Closeable {
         int flags = readU16(message, 2);
         if ((flags & 0x8000) == 0) throw new IOException("Not a DNS response");
         int rcode = flags & 0x000f;
+        if (rcode == 2) throw new DnsServerException("NextDNS returned SERVFAIL");
         if (rcode != 0) throw new IOException("DNS response error " + rcode);
 
         int questions = readU16(message, 4);
