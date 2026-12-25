@@ -56,41 +56,6 @@ jobs:
       - name: Decode APK
         run: java -jar apktool.jar d -f YoutubeCar-v17.apk -o decoded
 
-      - name: Inspect voice recognition implementation
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          roots = sorted(Path("decoded").glob("smali*"))
-          rx = re.compile(r"SpeechRecognizer|RecognizerIntent|ACTION_RECOGNIZE_SPEECH|EXTRA_LANGUAGE|LANGUAGE_MODEL|vi-VN|createSpeechRecognizer|startListening|putExtra", re.I)
-          files = []
-          hits = 0
-          for root in roots:
-              for path in root.rglob("*.smali"):
-                  try:
-                      lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-                  except OSError:
-                      continue
-                  idx = [i for i,line in enumerate(lines) if rx.search(line)]
-                  if not idx:
-                      continue
-                  files.append(str(path))
-                  print("===== " + str(path) + " =====")
-                  shown = set()
-                  for i in idx:
-                      for j in range(max(0,i-18), min(len(lines),i+24)):
-                          if j not in shown:
-                              print(f"{j+1}: {lines[j]}")
-                              shown.add(j)
-                      hits += 1
-                      print("---")
-              if hits >= 80:
-                  break
-          print("VOICE_MATCH_FILES=" + str(len(files)))
-          print("VOICE_MATCHES=" + str(hits))
-          PY
-
       - name: Inspect ad filters, ad flags, and player request interception
         shell: bash
         run: |
@@ -508,6 +473,9 @@ jobs:
 
       - name: Validate modified player bridge JavaScript
         run: node --check decoded/assets/player-bridge.js
+
+      - name: Enable automatic Vietnamese-English voice recognition
+        run: python3 dns/prepare_voice.py
 
       - name: Keep only the four requested settings
         shell: bash
