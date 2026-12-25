@@ -275,15 +275,17 @@ jobs:
                 }
               }
 
-              // Keep only the current video's title in the watch-page content below
-              // the player. Use the actual title and the live video element instead of
-              // guessing YouTube's changing owner/action/comment custom-element names.
+              // Desktop YouTube (ytd-*) trims the primary column only:
+              // preserve the complete player subtree and the current title path,
+              // hide every other sibling in #primary-inner. The right playlist
+              // lives in #secondary and is deliberately outside this root.
               var lastTrimmedTitleNode = null;
               var lastTrimmedTitleText = '';
               var titleTrimmedNodes = [];
 
               function normalizedTitleText(value) {
-                return (value || '').replace(/\s+/g, ' ').replace(/\s+-\s+YouTube$/i, '').trim().toLowerCase();
+                return (value || '').replace(/\\s+/g, ' ')
+                  .replace(/\\s+-\\s+YouTube$/i, '').trim().toLowerCase();
               }
 
               function currentPageTitle() {
@@ -299,108 +301,99 @@ jobs:
               function restoreTitleTrim() {
                 titleTrimmedNodes.forEach(function (el) {
                   if (!el || !el.getAttribute) return;
-                  var had = el.getAttribute('data-ytcar-title-trim-had-display') === '1';
-                  var oldValue = el.getAttribute('data-ytcar-title-trim-display') || '';
-                  var oldPriority = el.getAttribute('data-ytcar-title-trim-priority') || '';
+                  var had = el.getAttribute('data-ytcar-trim-had-display') === '1';
+                  var oldValue = el.getAttribute('data-ytcar-trim-display') || '';
+                  var oldPriority = el.getAttribute('data-ytcar-trim-priority') || '';
                   if (had) el.style.setProperty('display', oldValue, oldPriority);
                   else el.style.removeProperty('display');
-                  el.removeAttribute('data-ytcar-title-trim-had-display');
-                  el.removeAttribute('data-ytcar-title-trim-display');
-                  el.removeAttribute('data-ytcar-title-trim-priority');
+                  el.removeAttribute('data-ytcar-trim-had-display');
+                  el.removeAttribute('data-ytcar-trim-display');
+                  el.removeAttribute('data-ytcar-trim-priority');
                 });
                 titleTrimmedNodes = [];
               }
 
-              function hideTitleTrimBranch(el) {
+              function hideWatchDetailBranch(el) {
                 if (!el || el.nodeType !== 1 ||
-                    el.getAttribute('data-ytcar-title-trim-had-display') === '1') return;
+                    el.getAttribute('data-ytcar-trim-had-display') === '1') return;
                 var oldValue = el.style.getPropertyValue('display');
                 var oldPriority = el.style.getPropertyPriority('display');
-                el.setAttribute('data-ytcar-title-trim-had-display', '1');
-                el.setAttribute('data-ytcar-title-trim-display', oldValue);
-                el.setAttribute('data-ytcar-title-trim-priority', oldPriority);
+                el.setAttribute('data-ytcar-trim-had-display', '1');
+                el.setAttribute('data-ytcar-trim-display', oldValue);
+                el.setAttribute('data-ytcar-trim-priority', oldPriority);
                 titleTrimmedNodes.push(el);
                 el.style.setProperty('display', 'none', 'important');
               }
 
-              function trimTreeToVideoAndTitle(root, titleNode, currentVideo) {
-                if (!root || !titleNode) return;
-                Array.from(root.children || []).forEach(function (child) {
-                  var keepsTitle = child === titleNode || child.contains(titleNode);
-                  var keepsVideo = currentVideo && (child === currentVideo || child.contains(currentVideo));
-                  if (keepsTitle) {
-                    // Recurse only through the title branch. Keep the whole native
-                    // player subtree untouched so playback controls stay available.
-                    trimTreeToVideoAndTitle(child, titleNode, currentVideo);
-                  } else if (!keepsVideo) {
-                    hideTitleTrimBranch(child);
+              function preserveTitleOnly(node, titleNode, playerNode) {
+                if (!node || !titleNode || !playerNode) return;
+                Array.from(node.children || []).forEach(function (child) {
+                  // Leave the entire player subtree untouched, including its controls.
+                  if (child === playerNode || child.contains(playerNode)) return;
+                  if (child === titleNode || child.contains(titleNode)) {
+                    preserveTitleOnly(child, titleNode, playerNode);
+                  } else {
+                    hideWatchDetailBranch(child);
                   }
                 });
               }
 
-              function trimBelowVideoKeepTitle() {
-                if (!youtube() || !isWatchPage()) return;
-                var currentVideo = video();
-                if (!currentVideo || !currentVideo.isConnected) return;
-                var expected = currentPageTitle();
-                var selectors = [
-                  'h1',
-                  'ytm-slim-video-metadata-title-renderer',
-                  'ytm-slim-video-metadata-title-and-button-renderer',
-                  '[class*="video-title" i]',
-                  '[id*="video-title" i]',
-                  '[class*="metadata-title" i]',
-                  '[id*="metadata-title" i]',
-                  'yt-formatted-string'
-                ].join(',');
-                var candidates = Array.from(document.querySelectorAll(selectors)).filter(function (el) {
-                  var value = normalizedTitleText(el.textContent || '');
-                  if (!value || value.length > 260) return false;
-                  return expected ? (value === expected || value.indexOf(expected) >= 0) : el.tagName === 'H1';
-                });
-
-                var best = null;
-                var bestScore = Infinity;
-                candidates.forEach(function (candidate) {
-                  if (!candidate.getClientRects || candidate.getClientRects().length === 0) return;
-                  var lca = candidate.parentElement;
-                  var titleDepth = 0;
-                  while (lca && !lca.contains(currentVideo)) {
-                    lca = lca.parentElement;
-                    titleDepth++;
+              function trimDesktopWatchDetails() {
+                if (!youtube() || !isWatchPage()) {
+                  if (titleTrimmedNodes.length) {
+                    restoreTitleTrim();
+                    lastTrimmedTitleNode = null;
+                    lastTrimmedTitleText = '';
                   }
-                  if (!lca || lca === document.body || lca === document.documentElement) return;
-                  var videoDepth = 0;
-                  var cursor = currentVideo;
-                  while (cursor && cursor !== lca) {
-                    cursor = cursor.parentElement;
-                    videoDepth++;
-                  }
-                  if (cursor !== lca) return;
-                  var titleText = normalizedTitleText(candidate.textContent || '');
-                  var score = titleDepth + videoDepth +
-                    (candidate.tagName === 'H1' ? -4 : 0) +
-                    Math.max(0, titleText.length - expected.length) / 20;
-                  if (score < bestScore) {
-                    best = {node: candidate, root: lca, text: titleText};
-                    bestScore = score;
-                  }
-                });
-                if (!best) return;
-
-                if (best.node !== lastTrimmedTitleNode || best.text !== lastTrimmedTitleText) {
-                  restoreTitleTrim();
-                  lastTrimmedTitleNode = best.node;
-                  lastTrimmedTitleText = best.text;
+                  return false;
                 }
 
-                // Preserve the native player branch and the title branch only.
-                // Siblings below the player (owner, actions, description, comments,
-                // metadata and other watch-page panels) are collapsed.
-                trimTreeToVideoAndTitle(best.root, best.node, currentVideo);
+                // #primary-inner excludes YouTube's right-hand playlist/recommendations.
+                var root = document.querySelector(
+                  'ytd-watch-flexy #primary-inner, ytd-watch-flexy #primary, #primary-inner'
+                );
+                if (!root) return false;
+
+                var expected = currentPageTitle();
+                var titleCandidates = Array.from(root.querySelectorAll(
+                  'ytd-watch-metadata #title h1, ytd-watch-metadata h1, ' +
+                  'ytd-video-primary-info-renderer h1, h1.title, #title h1, h1'
+                ));
+                var titleNode = null;
+                var titleText = '';
+                var titleScore = Infinity;
+
+                titleCandidates.forEach(function (candidate) {
+                  var text = normalizedTitleText(candidate.textContent || '');
+                  if (!text || text.length > 260) return;
+                  if (expected && text !== expected && text.indexOf(expected) < 0) return;
+                  if (!candidate.getClientRects || candidate.getClientRects().length === 0) return;
+                  var score = (candidate.tagName === 'H1' ? 0 : 10) +
+                    Math.max(0, text.length - expected.length);
+                  if (score < titleScore) {
+                    titleNode = candidate;
+                    titleText = text;
+                    titleScore = score;
+                  }
+                });
+
+                // Target the outer player wrapper to preserve progress/transport controls.
+                var playerNode = root.querySelector('#player, ytd-player, #movie_player');
+                if (!playerNode || !titleNode || !root.contains(playerNode) ||
+                    !root.contains(titleNode)) return false;
+
+                if (titleNode !== lastTrimmedTitleNode || titleText !== lastTrimmedTitleText) {
+                  restoreTitleTrim();
+                  lastTrimmedTitleNode = titleNode;
+                  lastTrimmedTitleText = titleText;
+                }
+
+                preserveTitleOnly(root, titleNode, playerNode);
+                return true;
               }
 
               hideAppPromoAndComments();
+              trimDesktopWatchDetails();
               var cleanupQueued = false;
               var cleanupObserver = new MutationObserver(function () {
                 if (cleanupQueued) return;
@@ -408,11 +401,13 @@ jobs:
                 window.setTimeout(function () {
                   cleanupQueued = false;
                   hideAppPromoAndComments();
-                }, 100);
+                  trimDesktopWatchDetails();
+                }, 150);
               });
               cleanupObserver.observe(document.documentElement, {
                 childList: true,
                 subtree: true,
+                characterData: true,
                 attributes: true,
                 attributeFilter: ['aria-label', 'title', 'href', 'class', 'id', 'section-identifier', 'data-target-id']
               });
@@ -529,6 +524,8 @@ jobs:
               "ytd-watch-metadata #bottom-row",
               "ytd-video-secondary-info-renderer",
               "ytd-comments#comments",
+              "trimDesktopWatchDetails",
+              "ytd-watch-flexy #primary-inner",
               "ytm-comments-entry-point-header-renderer",
               "__YTCar_REQUEST_NATIVE_FULL_VIEW__",
               "'yt-navigate-finish'",
@@ -540,7 +537,7 @@ jobs:
                   raise SystemExit(f"Requested YouTube behavior missing: {required}")
           if "window.YTCarPlayer" not in check or "function report()" not in check:
               raise SystemExit("Core player bridge was unexpectedly changed")
-          print("Verified: app-promo-only banner hiding, explicit YTM/YTD metadata/action/comment hiding with title retained, and native full-view on new video navigation installed.")
+          print("Verified: app-promo hiding, active YTD primary-column trimming preserves player/title and leaves right playlist untouched, plus native full-view/navigation.")
 
           # 3) Remove the now-unused app ad interception helper and redundant
           #    BrowserClient override. Without an override, WebViewClient uses its
@@ -652,6 +649,9 @@ jobs:
 
           print("Verified: obsolete ad helper and request override removed; no app ad-filter call sites or ad-domain rules remain.")
           PY
+
+      - name: Validate modified player bridge JavaScript
+        run: node --check decoded/assets/player-bridge.js
 
       - name: Keep only the four requested settings
         shell: bash
