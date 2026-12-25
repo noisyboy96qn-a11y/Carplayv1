@@ -214,6 +214,13 @@ public final class DnsSettingsActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        handler.removeCallbacks(applyEditedValue);
+        applyCurrentValue();
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
         handler.removeCallbacks(applyEditedValue);
         super.onDestroy();
