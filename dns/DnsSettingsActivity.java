@@ -17,7 +17,6 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 public final class DnsSettingsActivity extends Activity {
     private static final int BG = Color.rgb(17, 18, 22);
@@ -46,42 +45,45 @@ public final class DnsSettingsActivity extends Activity {
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(22), dp(22), dp(22), dp(28));
+        page.setPadding(dp(22), dp(12), dp(22), dp(28));
         scroll.addView(page);
 
+        // Match the app's other settings pages: back arrow and page title share one toolbar row.
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams headerParams = matchWrap();
+        headerParams.height = dp(56);
+        page.addView(header, headerParams);
+
         TextView back = new TextView(this);
-        back.setText("‹   Quay lại");
-        back.setTextSize(sp(), 15);
-        back.setTextColor(MUTED);
-        back.setGravity(Gravity.CENTER_VERTICAL);
-        back.setPadding(0, 0, 0, dp(22));
+        back.setText("←");
+        back.setTextSize(sp(), 29);
+        back.setTextColor(WHITE);
+        back.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+        back.setContentDescription("Quay lại");
+        back.setPadding(0, 0, dp(8), 0);
+        LinearLayout.LayoutParams backParams = new LinearLayout.LayoutParams(dp(44), dp(56));
+        header.addView(back, backParams);
         back.setOnClickListener(v -> finish());
-        page.addView(back, matchWrap());
 
         TextView title = new TextView(this);
-        title.setText("DNS riêng");
-        title.setTextSize(sp(), 27);
+        title.setText("Custom DNS");
+        title.setTextSize(sp(), 22);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         title.setTextColor(WHITE);
-        page.addView(title, matchWrap());
-
-        TextView subtitle = new TextView(this);
-        subtitle.setText("NextDNS cho nội dung WebView trong YTCar");
-        subtitle.setTextSize(sp(), 14);
-        subtitle.setTextColor(MUTED);
-        LinearLayout.LayoutParams subtitleParams = matchWrap();
-        subtitleParams.topMargin = dp(6);
-        subtitleParams.bottomMargin = dp(24);
-        page.addView(subtitle, subtitleParams);
+        header.addView(title, matchWrap());
 
         LinearLayout inputCard = new LinearLayout(this);
         inputCard.setOrientation(LinearLayout.VERTICAL);
         inputCard.setPadding(dp(17), dp(16), dp(17), dp(17));
         inputCard.setBackground(rounded(CARD, 18));
-        page.addView(inputCard, matchWrap());
+        LinearLayout.LayoutParams cardParams = matchWrap();
+        cardParams.topMargin = dp(22);
+        page.addView(inputCard, cardParams);
 
         TextView fieldLabel = new TextView(this);
-        fieldLabel.setText("ĐỊA CHỈ DNS NEXTDNS");
+        fieldLabel.setText("ĐỊA CHỈ NEXTDNS");
         fieldLabel.setTextSize(sp(), 11);
         fieldLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         fieldLabel.setTextColor(MUTED);
@@ -108,7 +110,7 @@ public final class DnsSettingsActivity extends Activity {
         inputCard.addView(status, statusParams);
 
         setContentView(scroll);
-        setTitle("DNS riêng");
+        setTitle("Custom DNS");
 
         dnsInput.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -193,10 +195,6 @@ public final class DnsSettingsActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private float dp(float value) {
-        return value * getResources().getDisplayMetrics().density;
-    }
-
     private int sp() {
         return android.util.TypedValue.COMPLEX_UNIT_SP;
     }
@@ -206,6 +204,4 @@ public final class DnsSettingsActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
     }
-
-
 }
