@@ -520,8 +520,11 @@ public final class NextDnsHttpProxy implements Closeable {
             if (hostHeader == null) return null;
             HostPort authority = parseAuthority(hostHeader, 80);
             if (authority == null) return null;
-            String path = target.startsWith("/") ? target : "/" + target;
-            return new URI("http", null, authority.host, authority.port, path, null, null);
+            URI relative = new URI(target);
+            String path = relative.getRawPath();
+            if (path == null || path.isEmpty()) path = "/";
+            return new URI("http", null, authority.host, authority.port,
+                    path, relative.getRawQuery(), null);
         } catch (Exception ignored) {
             return null;
         }
@@ -602,6 +605,9 @@ public final class NextDnsHttpProxy implements Closeable {
 
             if (size > 0) {
                 if (!copyExactly(in, out, size)) return false;
+                int cr = in.read();
+                int lf = in.read();
+                if (cr != '\r' || lf != '\n') return false;
                 out.write("\r\n".getBytes(StandardCharsets.US_ASCII));
                 continue;
             }
