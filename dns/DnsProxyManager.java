@@ -94,6 +94,7 @@ public final class DnsProxyManager {
             int port = next.start();
             ProxyConfig config = new ProxyConfig.Builder()
                     .addProxyRule("127.0.0.1:" + port)
+                    .addDirect()
                     .removeImplicitRules()
                     .build();
 
