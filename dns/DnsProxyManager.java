@@ -118,17 +118,15 @@ public final class DnsProxyManager {
     public static void disable(Context context, Callback callback) {
         final int requestGeneration;
         final NextDnsHttpProxy previous;
-        final boolean wasApplied;
 
         synchronized (LOCK) {
             requestGeneration = ++generation;
             previous = activeProxy;
             activeProxy = null;
-            wasApplied = proxyApplied;
             proxyApplied = false;
         }
 
-        if (!wasApplied || !isSupported()) {
+        if (!isSupported()) {
             if (previous != null) previous.close();
             complete(callback, true, "DNS tùy chỉnh chưa được cấu hình.");
             return;
