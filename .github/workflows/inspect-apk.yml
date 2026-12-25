@@ -40,6 +40,73 @@ jobs:
       - name: Decode APK
         run: java -jar apktool.jar d -f YoutubeCar-v17.apk -o decoded
 
+      - name: Inspect original APK YouTube UI and WebView injection
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          # Inspect the untouched APK contents, before any patching takes place.
+          bridge = Path("decoded/assets/player-bridge.js")
+          source = bridge.read_text(encoding="utf-8", errors="replace")
+          start = source.find("// --- YTCar Mod:")
+          if start >= 0:
+              end = source.find("\\n  })();", start)
+              if end < 0:
+                  end = min(len(source), start + 24000)
+              else:
+                  end += len("\\n  })();")
+              print("===== ORIGINAL APK: LEGACY YTCAR YOUTUBE UI SCRIPT =====")
+              print(source[start:end])
+          else:
+              print("No legacy YTCar UI block in original asset.")
+
+          browser = Path("decoded/smali/com/otonoj1301/ytcar/ui/PlayerScreen$BrowserClient.smali")
+          if browser.exists():
+              lines = browser.read_text(encoding="utf-8", errors="replace").splitlines()
+              start = next((i for i, line in enumerate(lines)
+                            if line.startswith(".method public onPageFinished(")), -1)
+              if start >= 0:
+                  end = next((i for i in range(start + 1, len(lines))
+                              if lines[i].strip() == ".end method"), len(lines) - 1)
+                  print("===== ORIGINAL APK: COMPLETE WebView onPageFinished INJECTION =====")
+                  print("\\n".join(f"{i+1}: {lines[i]}" for i in range(start, end + 1)))
+
+          print("===== ORIGINAL APK: USER-AGENT CONFIGURATION =====")
+          for root in sorted(Path("decoded").glob("smali*")):
+              for file in root.rglob("*.smali"):
+                  try:
+                      text = file.read_text(encoding="utf-8", errors="replace")
+                  except OSError:
+                      continue
+                  if "setUserAgentString" in text or "setDesktopMode" in text:
+                      lines = text.splitlines()
+                      for i, line in enumerate(lines):
+                          if "setUserAgentString" in line or "setDesktopMode" in line:
+                              print(f"--- {file}:{i+1} ---")
+                              print("\\n".join(lines[max(0, i-12):min(len(lines), i+8)]))
+
+          print("===== ORIGINAL APK: YOUTUBE-SPECIFIC ASSETS =====")
+          for root in (Path("decoded/assets"), Path("decoded/res")):
+              if not root.exists():
+                  continue
+              for file in root.rglob("*"):
+                  if not file.is_file() or file.stat().st_size > 1500000:
+                      continue
+                  if file.suffix.lower() not in {".js", ".css", ".html", ".xml"}:
+                      continue
+                  try:
+                      text = file.read_text(encoding="utf-8", errors="replace")
+                  except OSError:
+                      continue
+                  patterns = ("ytd-watch-flexy", "watch-below-the-player", "ytm-slim-video-information",
+                              "ytm-comments-entry-point", "ytd-watch-metadata", "primary-inner")
+                  found = [p for p in patterns if p in text]
+                  if found and file != bridge:
+                      print(f"{file}: {', '.join(found)}")
+          PY
+
       - name: Inspect ad filters, ad flags, and player request interception
         shell: bash
         run: |
